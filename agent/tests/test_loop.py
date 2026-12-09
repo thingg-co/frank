@@ -195,25 +195,6 @@ def test_repair_after_interrupt(tmp_path, ui):
     assert agent.messages[-1] == {"role": "assistant", "content": "[interrupted]"}
 
 
-def test_subagent(tmp_path, ui):
-    (tmp_path / "notes.md").write_text("secret: 42\n")
-    client = FakeClient([
-        Turn(tool_calls=[ToolCall(id="p1", name="spawn_subagent", arguments=json.dumps({"task": "find the secret in notes.md"}))]),
-        # child turns
-        Turn(tool_calls=[ToolCall(id="k1", name="read_file", arguments=json.dumps({"path": "notes.md"}))]),
-        Turn(text="The secret is 42."),
-        # parent final
-        Turn(text="It is 42."),
-    ])
-    agent = make_agent(tmp_path, client, ui)
-    out = agent.run_turn("what is the secret?")
-    assert out == "It is 42."
-    tool_msg = [m for m in agent.messages if m["role"] == "tool"][0]
-    assert tool_msg["content"] == "The secret is 42."
-    # the child could not spawn further subagents and only had read-only tools
-    child_request = client.requests[1]
-    assert "Subagent brief" in child_request[0]["content"]
-
 
 def test_instruction_files_are_read_again_after_compaction_and_clear(tmp_path, ui, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))

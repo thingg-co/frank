@@ -29,7 +29,6 @@ When the server only has /v1/chat/completions, run LiteLLM on the Mac. It
 translates the Messages API, including tool use and streaming.
 
     export FRANK_OPENAI_BASE=http://omega.local:8080/v1
-    export FRANK_SIDEKICK_BASE=http://omega.local:8081/v1
     export FRANK_API_KEY=<API_KEY from config/spark.env>
     uvx --from 'litellm[proxy]' litellm --config claude-code/litellm.yaml --port 4000
 
@@ -41,8 +40,8 @@ Edit the `model:` lines in `litellm.yaml` when the served model name changes.
 
 ## What to expect
 
-- Every model slot (main, small-fast, subagents) is the same local model
-  unless you run a second server and route the small one through LiteLLM.
+- Every model slot (main and Claude Code's own subagents) is the same local
+  model unless you run a second server and route the small one through LiteLLM.
 - Prompt caching is disabled through `DISABLE_PROMPT_CACHING`; llama.cpp and
   vLLM cache prefixes on their own anyway.
 - Claude Code assumes Anthropic-sized context windows. With a 500k or 1M

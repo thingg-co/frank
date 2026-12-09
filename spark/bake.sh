@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Measure models one after another and file the results for the control page.
 # For each item: download it if needed, serve it, wait until it answers, then run
-# scripts/bench.py. Items are backend:profile[:long], with long as for vllm.sh switch.
+# scripts/bench.py. Items are backend:profile[:long], with long as for frank switch.
 #
 #   spark/bake.sh llama:deepseek-v4-flash vllm:qwen3.6-35b-a3b:1 vllm:qwen3.5-122b
 #   FINAL=vllm:qwen3.8-27b-fp8:1 spark/bake.sh ...   # serve this one when the queue is done
@@ -21,10 +21,13 @@ load_env
 
 [ "$#" -gt 0 ] || die "usage: spark/bake.sh backend:profile[:long] ..."
 STATE="$RUN_DIR/bake.state"
+frank_cmd install   # the units exec `frank serve`; refresh them before anything switches
 exec > >(tee -a "$LOG_DIR/bake.log") 2>&1
 # Another queue may be waiting its turn; only clear the state file if this one wrote it.
 trap 'grep -q " $$\$" "$STATE" 2>/dev/null && rm -f "$STATE"' EXIT
 
+# The control plane is one command now; the bake uses it for pulls and switches.
+frank_cmd() { "$ROOT/agent/.venv/bin/python" -m frank_local.cli "$@"; }
 profile_file() { if [ "$1" = vllm ]; then echo "$ROOT/config/vllm/$2.env"; else echo "$ROOT/config/models/$2.env"; fi; }
 field() {  # backend profile NAME: one field of a profile, empty when unset
     (set -a; . "$(profile_file "$1" "$2")" >/dev/null 2>&1; eval "printf '%s' \"\${$3:-}\"")
@@ -52,19 +55,12 @@ note_for() {  # backend profile long: how it was served, for the results table
 }
 
 serve() {  # backend profile long
-    # switch fails when the server does not come up or leaves less than SAFETY_GB free
+    # frank switch stops whatever serves, writes spark.env and waits until it answers; it
+    # fails when the server does not come up or leaves less than SAFETY_GB free
     if [ "$1" = vllm ]; then
-        systemctl --user disable --now llama-server.service 2>/dev/null || true
-        "$ROOT/spark/vllm.sh" switch "$2" "$3" || return 1
+        frank_cmd switch "$2" "$3" || return 1
     else
-        systemctl --user disable --now vllm.service 2>/dev/null || true
-        if grep -q '^BACKEND=' "$ROOT/config/spark.env"; then
-            sed -i 's/^BACKEND=.*/BACKEND=llama/' "$ROOT/config/spark.env"
-        else
-            echo BACKEND=llama >> "$ROOT/config/spark.env"
-        fi
-        "$ROOT/spark/service.sh" install
-        "$ROOT/spark/service.sh" switch "$2" || return 1
+        frank_cmd switch "$2" || return 1
     fi
     local want i=0
     if [ "$1" = vllm ]; then want=$(field vllm "$2" SERVED_NAME); else want=$(field llama "$2" ALIAS); fi
@@ -189,7 +185,7 @@ while :; do
     log "[$of] $item: download"
     pulled=0
     for try in 1 2 3; do   # the line is busy with other downloads, and a check can time out
-        if [ "$backend" = vllm ]; then "$ROOT/spark/vllm.sh" pull "$key"; else "$ROOT/spark/pull-model.sh" "$key"; fi && { pulled=1; break; }
+        frank_cmd pull "$key" && { pulled=1; break; }
         [ "$try" = 3 ] || { warn "$item: download attempt $try did not work; trying again in a minute"; sleep 60; }
     done
     [ "$pulled" = 1 ] || { warn "$item: download failed, skipping"; continue; }

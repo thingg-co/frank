@@ -9,9 +9,9 @@
 # draft model, which takes well over an hour the first time. Here those are separate steps,
 # so a start only loads:
 #
-#   spark/deepseek-spark.sh fetch      # the image and the weights (vllm.sh pull calls this)
+#   spark/deepseek-spark.sh fetch      # the image and the weights (frank pull calls this)
 #   spark/deepseek-spark.sh prepare    # repack for one GPU and build the draft; needs the memory free
-#   spark/deepseek-spark.sh serve      # foreground on PORT; vllm.sh serve calls this
+#   spark/deepseek-spark.sh serve      # foreground on PORT; frank serve vllm calls this
 #   spark/deepseek-spark.sh refit | stop | logs
 #
 # The image and the weights are pinned by digest and revision. Its own memory setting is

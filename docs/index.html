@@ -101,7 +101,7 @@ footer p { margin: 0 0 8px; }
       </div>
       <div>
         <h3>frank</h3>
-        <p>An agent in Python, in the terminal or in the browser. Shell, file read, write and edit, search, web fetch, a task list and read-only subagents, behind a permission check. Five thinking levels, max by default, translated into whatever each model family calls them. The chat page on the Spark looks like ChatGPT or Claude on the web and works on the same sessions as the terminal, so a conversation can move from one to the other.</p>
+        <p>An agent in Python, in the terminal or in the browser. Shell, file read, write and edit, search, web fetch and a task list, behind a permission check. Five thinking levels, max by default, translated into whatever each model family calls them. The chat page on the Spark looks like ChatGPT or Claude on the web and works on the same sessions as the terminal, so a conversation can move from one to the other.</p>
       </div>
       <div>
         <h3>A control page</h3>
@@ -327,20 +327,14 @@ footer p { margin: 0 0 8px; }
 
   <section id="run">
     <h2>Run it</h2>
-    <p>You need a DGX Spark you can reach over SSH and a machine to work from. Nothing needs sudo, and nothing is installed outside the project directory.</p>
-<pre><span class="c"># on your own machine</span>
-make config          <span class="c"># config/spark.env with a fresh API key</span>
-make deploy          <span class="c"># copy the tree to the Spark</span>
-
-<span class="c"># on the Spark, in the tree</span>
+    <p>You need a DGX Spark. The agent runs on the Spark itself; anyone on the LAN works from the chat page in a browser. Nothing needs sudo, and nothing is installed outside the project directory.</p>
+<pre><span class="c"># on the Spark, in the tree</span>
+cp config/spark.env.example config/spark.env
 spark/bootstrap.sh   <span class="c"># tools, container image, weights, services, tool-call check</span>
 
-<span class="c"># back on your own machine</span>
-make panel           <span class="c"># the control page</span>
-make chat            <span class="c"># frank in the browser, same sessions as the terminal</span>
-make doctor          <span class="c"># context window, speed, thinking and tool calls</span>
-make agent           <span class="c"># frank in the current directory</span></pre>
-    <p>The control page prints one command for Claude Code and one for frank, each ready to paste on any machine that can reach the Spark. Before trusting a model with a long prompt, run the recall test against it:</p>
+<span class="c"># from any browser on the LAN</span>
+http://omega.local:8089   <span class="c"># frank in the browser, same sessions as the terminal</span></pre>
+    <p>In a terminal on the Spark, <code>frank</code> in any project starts an agent session and <code>frank start</code> loads a model. The control page, behind the gear in the chat page's footer, drives the same things from the browser and prints one command for Claude Code and one for frank for any other machine that can reach the Spark. Before trusting a model with a long prompt, run the recall test against it:</p>
 <pre>python3 scripts/context-test.py --base-url http://127.0.0.1:8080/v1 --api-key KEY --sizes 100,250,500</pre>
   </section>
 

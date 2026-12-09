@@ -16,7 +16,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 
-from . import __version__, thinking
+from . import __version__, commands, models, thinking
 from .client import Client, ContextOverflow
 from .config import Settings, load_settings
 from .loop import Agent, TurnInterrupted
@@ -29,7 +29,7 @@ COMMANDS = """\
 /compact           summarise the conversation to free context
 /clear             start a fresh conversation (new session file)
 /tokens            context usage
-/model NAME        switch model id (must be served)
+/model [N|KEY]     list models, or switch to number N or profile KEY (restarts the server)
 /effort LEVEL      thinking depth: off, low, medium, high, max
 /think             toggle showing the model's reasoning
 /yolo              toggle auto-approval of tool calls
@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--api-key")
     p.add_argument("--backend", choices=["auto", "llama.cpp", "vllm", "ollama", "openai"], help="default: detected from the server")
     p.add_argument("--effort", choices=list(thinking.LEVELS), help="thinking depth (default high)")
-    p.add_argument("--think", action="store_true", help="show the model's reasoning as it streams")
+    p.add_argument("--no-think", action="store_true", help="hide the model's reasoning; by default it streams to the terminal")
     p.add_argument("-c", "--continue", dest="cont", action="store_true", help="resume the latest session for this directory")
     p.add_argument("-r", "--resume", nargs="?", const="", metavar="ID", help="resume a session by id prefix, or the latest for this directory")
     p.add_argument("--cwd", help="working directory for the agent")
@@ -59,13 +59,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--doctor", action="store_true", help="check the server: models, context, speed, tool calling")
     p.add_argument("--sessions", action="store_true", help="list saved sessions")
     p.add_argument("--web", action="store_true", help="serve the chat page, which shares sessions with the terminal")
-    p.add_argument("--host", help="with --web: address to listen on (default 127.0.0.1; 0.0.0.0 for the LAN)")
-    p.add_argument("--port", type=int, help="with --web: port (default 8089)")
+    p.add_argument("--host", help="with --web: address to listen on (default: WEB_HOST in config/spark.env, else 127.0.0.1; 0.0.0.0 for the LAN)")
+    p.add_argument("--port", type=int, help="with --web: port (default: WEB_PORT in config/spark.env, else 8089)")
     p.add_argument("--version", action="version", version=f"frank {__version__}")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in commands.CONTROL_CMDS:  # frank start|stop|switch|...: the control plane
+        return commands.run(argv)
     args = build_parser().parse_args(argv)
     overrides = {
         "model": args.model,
@@ -73,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
         "api_key": args.api_key,
         "backend": args.backend,
         "reasoning_effort": args.effort,
-        "show_thinking": True if args.think else None,
+        "show_thinking": False if args.no_think else None,
         "permission_mode": "auto" if args.yes else ("readonly" if args.readonly else None),
         "max_iterations": args.max_turns,
         "web_host": args.host,
@@ -340,10 +343,7 @@ def repl(agent: Agent, ui: UI, settings: Settings, info: dict) -> int:
         text = describe(activity, now)
         if not text:
             return ""
-        line = [("class:spinner", f"{SPINNER[int(now * 8) % len(SPINNER)]} "), ("class:status", text)]
-        if activity.what.endswith("thinking") and activity.snippet and not ui.show_thinking:
-            line.append(("class:snippet", "  " + " ".join(activity.snippet.split())[-80:]))  # a glimpse of the reasoning
-        return line
+        return [("class:spinner", f"{SPINNER[int(now * 8) % len(SPINNER)]} "), ("class:status", text)]
 
     def status_right():
         if working["on"]:
@@ -422,7 +422,6 @@ def repl(agent: Agent, ui: UI, settings: Settings, info: dict) -> int:
         "prompt": "bold ansigreen",
         "spinner": "ansicyan",
         "status": "",
-        "snippet": "italic ansibrightblack",
         "hint": "ansibrightblack",
         "ask": "ansiyellow",
     })
@@ -611,11 +610,60 @@ def handle_command(line: str, agent: Agent, ui: UI, settings: Settings) -> bool 
         ui.status(agent.tokens_used(), agent.context_window)
         ui.info(f"{len(agent.messages)} messages, estimate {fmt_tokens(agent.estimate_tokens())}")
     elif cmd == "/model":
-        if arg:
-            agent.client.model = arg
-            ui.info(f"model set to {arg}")
-        else:
-            ui.info(f"model: {agent.client.model}; served: {', '.join(agent.client.probe().get('models', []))}")
+        def switch_model(key: str) -> None:
+            ui.info(f"switching to {key}; the server restarts, which takes a few minutes")
+            try:
+                new = models.switch_to(settings, key, agent.client)
+            except models.ModelSwitchError as e:
+                ui.error(f"could not switch: {e}")
+            else:
+                agent.client.model = new
+                if new.startswith("comfy/"):
+                    ui.info(f"switched to {new}: the server is now ComfyUI; this session pauses until you switch back with /model <chat-profile>")
+                else:
+                    info = agent.client.probe()
+                    if info.get("context"):
+                        agent.context_window = int(info["context"])
+                        agent.tool_output_limit = settings.max_tool_output_chars or max(30_000, int(agent.context_window * 0.35))
+                    note = "; the system prompt changed, so the next request refills the server's cache" if agent.refresh_system_prompt() else ""
+                    ui.info(f"switched to {new}{note}")
+
+        try:
+            profs = models.menu_profiles(settings)
+        except models.ModelSwitchError as e:
+            ui.error(str(e))
+            profs = None
+        if arg and arg.isdigit():
+            if profs is not None:
+                i = int(arg) - 1
+                if 0 <= i < len(profs):
+                    switch_model(profs[i]["key"])
+                else:
+                    ui.error(f"no model {arg} on the list; /model shows it")
+        elif arg and not profs:
+            switch_model(arg)  # the list could not be read; pass the key through
+        elif arg:
+            if arg in [p["key"] for p in profs]:
+                switch_model(arg)
+            else:
+                served = agent.client.probe().get("models", [])
+                if arg in served:  # a second id the same server offers: no restart
+                    agent.client.model = arg
+                    ui.info(f"model set to {arg}")
+                else:
+                    ui.error(f"unknown model {arg!r}; /model shows the numbers and keys")
+        elif profs:
+            ui.info(f"serving: {agent.client.model or '-'} · switch with /model NUMBER, or /model KEY")
+            for i, p in enumerate(profs, 1):
+                mark = "→" if p["served"] == agent.client.model else " "
+                facts = [p["backend"], f"{fmt_tokens(p['ctx'])} ctx" if p["ctx"] else "",
+                         p["detail"], "" if p["kind"] == "chat" else p["kind"]]
+                line = f"{mark} {i:>2}  {escape(p['title'])}"
+                if any(facts):
+                    line += f"  [dim]{escape(' · '.join(f for f in facts if f))}[/dim]"
+                if not p["downloaded"]:
+                    line += f"  [yellow]not downloaded: frank pull {p['key']}[/yellow]"
+                ui.console.print(line)
     elif cmd == "/effort":
         if arg in thinking.LEVELS:
             note = "; the system prompt changed, so the next request refills the server's cache" if agent.set_effort(arg) else ""

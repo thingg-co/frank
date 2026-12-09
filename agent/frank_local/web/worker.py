@@ -28,7 +28,7 @@ from ..tools import build_registry, truncate_middle
 from ..tools.base import ToolResult
 
 OUT = 1  # main() points this at a copy of the real stdout and sends fd 1 to the log
-ASKED = itertools.count(1)  # permission questions, numbered across the agent and its subagents
+ASKED = itertools.count(1)  # permission questions, numbered for this session
 
 
 def emit(event: dict[str, Any]) -> None:
@@ -103,26 +103,19 @@ class Console:
 
 
 class WebUI:
-    """What the agent loop calls to show its work, as events for the page. A subagent's UI
-    reports its tool calls only, like the indented lines in the terminal."""
+    """What the agent loop calls to show its work, as events for the page."""
 
-    def __init__(self, inbox: Inbox, depth: int = 0):
+    def __init__(self, inbox: Inbox):
         self.inbox = inbox
-        self.depth = depth
         self.show_thinking = True
         self.interactive = True
         self.console = Console(self)
 
-    def child(self) -> "WebUI":
-        return WebUI(self.inbox, self.depth + 1)
-
     def text(self, s: str) -> None:
-        if not self.depth:
-            emit({"type": "text", "s": s})
+        emit({"type": "text", "s": s})
 
     def reasoning(self, s: str) -> None:
-        if not self.depth:
-            emit({"type": "reasoning", "s": s})
+        emit({"type": "reasoning", "s": s})
 
     def turn_end(self) -> None:
         pass
@@ -137,17 +130,20 @@ class WebUI:
         pass
 
     def tool_call(self, name: str, summary: str) -> None:
-        emit({"type": "tool", "depth": self.depth, "name": name, "summary": summary})
+        emit({"type": "tool", "name": name, "summary": summary})
+
+    def tool_chunk(self, name: str, s: str) -> None:
+        emit({"type": "tool_chunk", "name": name, "s": s})
 
     def tool_result(self, name: str, result: ToolResult, max_lines: int = 8) -> None:
-        # The agent's own results arrive as records; a subagent's only come this way.
-        shown = result.display if result.display is not None else (result.content if self.depth else None)
-        emit({"type": "tool_result", "depth": self.depth, "name": name, "error": result.is_error,
+        # The agent's own results arrive as records too; the display goes to the page.
+        shown = result.display if result.display is not None else result.content
+        emit({"type": "tool_result", "name": name, "error": result.is_error,
               "display": None if shown is None else shown[:4000]})
 
     def ask_permission(self, name: str, summary: str, detail: str) -> str:
         qid = next(ASKED)
-        emit({"type": "permission", "id": qid, "depth": self.depth, "name": name, "summary": summary, "detail": detail[:20000]})
+        emit({"type": "permission", "id": qid, "name": name, "summary": summary, "detail": detail[:20000]})
         while True:
             cmd = self.inbox.get()
             if cmd is None:
@@ -157,13 +153,13 @@ class WebUI:
                 return str(cmd.get("answer") or "n")
 
     def info(self, msg: str) -> None:
-        emit({"type": "note", "level": "info", "depth": self.depth, "text": msg})
+        emit({"type": "note", "level": "info", "text": msg})
 
     def warn(self, msg: str) -> None:
-        emit({"type": "note", "level": "warn", "depth": self.depth, "text": msg})
+        emit({"type": "note", "level": "warn", "text": msg})
 
     def error(self, msg: str) -> None:
-        emit({"type": "note", "level": "error", "depth": self.depth, "text": msg})
+        emit({"type": "note", "level": "error", "text": msg})
 
     def status(self, used: int, window: int) -> None:
         emit({"type": "status", "used": used, "window": window})
@@ -227,7 +223,7 @@ class Worker:
             was_readonly = agent.permissions.mode == "readonly"
             agent.permissions.mode = self.settings.permission_mode = mode
             if was_readonly or mode == "readonly":  # the set of tools changes
-                agent.registry = build_registry(read_only=mode == "readonly", allow_subagents=agent.depth < self.settings.max_subagent_depth)
+                agent.registry = build_registry(read_only=mode == "readonly")
                 agent.refresh_system_prompt()
 
     def state(self) -> dict[str, Any]:

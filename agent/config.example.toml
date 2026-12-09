@@ -17,16 +17,11 @@ request_timeout = 300                   # seconds of silence tolerated; llama.cp
 # context_window = 262144               # normally probed from the server
 min_context = 500000                    # complain when the server offers less than this
 compact_threshold = 0.75                # summarise history past this share of the window
-show_thinking = false
+show_thinking = true                      # the reasoning prints in grey as it streams; /think hides it
 send_reasoning_back = true              # keep the model's thinking in the history; false saves context
 max_iterations = 100                    # tool rounds per message
 bash_timeout = 120                      # seconds a shell command may run unless the model asks for more (up to 600)
-max_subagent_depth = 1
 
-# Route subagents to the small fast model on the second port:
-# subagent_base_url = "http://localhost:8081/v1"
-# subagent_model = "gpt-oss-20b"
-# subagent_api_key = "change-me"
 
 name = "Frank"
 system_prompt_extra = ""                # appended to the system prompt

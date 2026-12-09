@@ -5,7 +5,7 @@ with as much context as the box can hold, and `frank`, a terminal agent with
 tool calling that works the way Claude Code does. The target is three things
 at once: a context window of 500k tokens or more, deep thinking before the
 model acts, and reliable tool calls. Everything stays inside this
-directory on both machines: tools, the llama.cpp build, weights, logs, the
+directory on the Spark: tools, the llama.cpp build, weights, logs, the
 agent's venv and sessions.
 
 What it is not: a frontier model. On their vendors' own numbers the best
@@ -253,9 +253,27 @@ llama.cpp profiles in `config/models/`:
 | `k2-horizon-mova` | K2-Horizon MoVA, 36B with 4B active, 8-bit weights and cache | trained to 512k; the largest that fits |
 | `nemotron-cascade-2` | Nemotron-Cascade-2, 30B with 3B active, 8-bit | 1M; the largest that fits |
 | `kimi-linear-48b` | Kimi Linear 48B with 3B active, 8-bit, no thinking mode | trained to 1M; the largest that fits |
+| `qwen3.8-flash-next-abliterated` | Qwen3.8-Flash-Next (125B, 6B active) with the refusal direction removed, SC117's GSQ-RCO build at IQ3_S (84 GB) | 262k native, 500k stretched with YaRN |
 | `seed-oss-36b` | Seed-OSS-36B, dense, 8-bit weights and cache | trained to 512k; the largest that fits |
 | `clef`, `clef-flash` | Cloudflare's decision models: typed answers at `/v1/systemone`, no text | passages up to 64k |
 | `gpt-oss-120b`, `gpt-oss-20b` | OpenAI's open models | 128k |
+
+ComfyUI profiles in `config/comfy/` serve image and video generation on
+`COMFY_PORT` (8188). Switching to one stops the chat model and starts
+ComfyUI; switching back loads the chat model. A profile lists the files to
+pull as `comfy-subdir|hf-repo|pattern` in `COMFY_FILES`, one per model file,
+and the weights land under `models/comfy/<key>/` in ComfyUI's layout
+(`diffusion_models/`, `text_encoders/`, `vae/`, ...).
+
+| profile | what it is | files |
+|---|---|---|
+| `qwen-image-2512` | Qwen-Image-2512, ~20B DiT at FP8, Apache-2.0. Images, edits, transparent layers, clean CJK text | transformer, text encoder, VAE, about 30 GB |
+| `wan-2.2-t2v` | Wan 2.2 T2V 14B at FP8, Apache-2.0. Text-to-video at 720p, the high/low noise pair | two transformers, text encoder, VAE, about 37 GB |
+
+FLUX.2 dev is the higher-rated image model but its weights are gated on
+Hugging Face; with `HF_TOKEN` set in `config/spark.env` it is one profile
+away. HunyuanVideo 1.5 and MiniMax H3 also fit this box; MiniMax's license
+excludes the US, EU, UK and South Korea.
 
 `CTX=fit` in a llama.cpp profile leaves the window to llama.cpp: it starts
 from the window the model was trained for and shrinks it until weights and
@@ -280,9 +298,9 @@ would fit. The launchers take 97% of that figure, write it to
 with it, and later starts go straight there. Delete the file to have the full
 window tried again.
 
-Five ways to serve, one port:
+Three backends, one at a time on PORT, one unit each:
 
-- vLLM in NVIDIA's DGX Spark container (`spark/vllm.sh`). Proper tool-call
+- vLLM in NVIDIA's DGX Spark container (`frank serve vllm`). Proper tool-call
   and reasoning parsers, prefix caching, and an Anthropic-style
   `/v1/messages` endpoint for Claude Code. The default.
 - Qwen3.8-Flash-Next through `spark/flash-next.sh`. Its checkpoint is larger
@@ -296,7 +314,7 @@ Five ways to serve, one port:
   [0xSero's build](https://github.com/0xSero/deepseek-v4-flash-0731-spark-sparkinfer)
   for one Spark (Apache-2.0, weights MIT) from its image, pinned by digest.
   The image would download and repack the weights at its first start; here
-  `vllm.sh pull` fetches them and the bake-off repacks them right before the
+  `frank pull` fetches them and the bake-off repacks them right before the
   model's turn, so a start only loads. A profile can name such steps with
   `PULL` and `PREPARE`. The image serves with thinking off unless a request
   asks for it; the script starts it with thinking on at max effort.
@@ -310,131 +328,112 @@ Five ways to serve, one port:
   its cache holds a full 1M window in about 4 GiB. It takes no API key and
   has no `/health`. The vLLM profile runs it under `vllm.service` with
   thinking on at max effort and a memory floor of `SAFETY_GB`.
-- llama.cpp built from source (`spark/serve.sh`, GGUF profiles in
+- llama.cpp built from source (`frank serve llama`, GGUF profiles in
   `config/models/`). This is how models whose release weights are larger
   than the machine run here at all, at 2 to 3 bits per weight. It reads each
-  model's own chat template, so tool calls need no parser setting, and it
-  can run a small sidekick model on a second port when the main profile
-  leaves memory for one.
+  model's own chat template, so tool calls need no parser setting.
+- ComfyUI at a pinned tag under `third_party/` (`frank serve comfy`,
+  profiles in `config/comfy/`). Image and video generation on :8188, with
+  Qwen-Image-2512 and Wan 2.2 installed. Switching to it stops the chat
+  model; ComfyUI's own browser UI is the interface.
 
 ## Layout
 
-    config/spark.env.example   hostname, backend, model, port, API key (copy to spark.env)
+    config/spark.env.example   hostname, backend, model, ports, API key (copy to spark.env)
     config/vllm/*.env          vLLM profiles: HF repo, window, parsers, memory share
     config/models/*.env        llama.cpp profiles: GGUF repo, context, KV type
+    config/comfy/*.env         ComfyUI profiles: image or video model files, memory share
+    agent/frank_local/server.py    the control plane: profiles, units, switching, pulls, serve
+    agent/frank_local/commands.py  `frank start|stop|switch|status|list|pull|logs|install|serve`
+    agent/frank_local/control.py   the control API the chat page serves at /control
     spark/bootstrap.sh         one-shot setup on the Spark; idempotent; no sudo
     spark/build-llama.sh       llama.cpp with CUDA for sm_121, into llama.cpp/
-    spark/pull-model.sh        GGUF download into models/<key>/ (checks the repo first)
-    spark/vllm.sh              pull | serve | switch | install | stop | logs | image
+    spark/bake.sh              measure a list of profiles in turn: download, serve, scripts/bench.py
+    spark/bench.sh             llama-bench at 0 and 8k depth
     spark/flash-next.sh        Qwen3.8-Flash-Next through the pinned third-party recipe
     spark/deepseek-spark.sh    DeepSeek V4 Flash through 0xSero's single-Spark build
     spark/ds4.sh               DeepSeek V4 Flash on ds4: fetch | build | serve
-    spark/serve.sh             llama-server for a profile (main, sidekick, or any key)
-    spark/service.sh           systemd user units for the llama.cpp instances
+    spark/ollama.sh            fallback: Ollama from the tarball, in-tree
     spark/headless.sh          (sudo) bring the Wi-Fi back when it waits for a password nobody types
     spark/wifiwatch.sh         the Wi-Fi check that headless.sh installs
-    spark/panel.py             control page: status, profile and context switch, connection strings
-    spark/preflight.sh         memory, GPU processes, ports, does the profile fit
-    spark/bake.sh              measure a list of profiles in turn: download, serve, scripts/bench.py
-    spark/bench.sh             llama-bench at 0 and 8k depth
-    spark/ollama.sh            fallback: Ollama from the tarball, in-tree
-    scripts/deploy.sh          rsync this tree to the Spark (and run bootstrap); leaves its spark.env alone
-    scripts/tunnel.sh          ssh -L for the model ports and the control page
-    scripts/status.sh          what the Spark is doing
+    third_party/ComfyUI        ComfyUI at a pinned tag; its venv is under .tools/comfyui
     scripts/smoke-test.py      tool-calling check, standard library only
     scripts/context-test.py    recall across the window through a tool call; the acceptance test
     scripts/bench.py           speed, thinking, tool loop and the recall test, one JSON line per model
     scripts/results.py         rank the results; --publish writes docs/results.json and the tables
     scripts/clef-test.py       the recall test for a decision model: multiple choice and claims to check
-    bin/frank                  frank in the current directory, pointed at the server; tmux over SSH
-    bin/frank-start            pick one model (and the pages) to start, then bin/frank
+    bin/frank                  frank in the current directory, pointed at the server
     agent/                     frank, the agent (see agent/README.md)
     docs/                      the project page, served by GitHub Pages
     claude-code/               run Claude Code against the Spark
-    Makefile                   the above as targets; make help
     LICENSE.md                 PolyForm Noncommercial 1.0.0
 
 ## First run
 
-On the Mac:
+Clone the repository on the Spark (or copy the tree however you like), then
+in the tree:
 
-    make config                       # writes config/spark.env with a fresh API key
-    $EDITOR config/spark.env          # SPARK_HOST, SPARK_USER, BACKEND, VLLM_PROFILE or MODEL
-    make deploy                       # rsync to ~/Development/frank on the Spark (or copy the tree however you like)
-
-On the Spark, in the tree:
-
+    cp config/spark.env.example config/spark.env
+    $EDITOR config/spark.env          # BACKEND, and the profile to serve: MODEL, VLLM_PROFILE or COMFY_PROFILE
     spark/bootstrap.sh                # tools into .tools/, llama.cpp build, weights, services, smoke test
     spark/bootstrap.sh --no-pull      # same without the downloads
 
 The bootstrap builds llama.cpp (about 15 minutes on the 20 cores), pulls the
 container image (37 GB) and the weights of the profile in `config/spark.env`
-(22 GB for Qwen3.8-27B, 133 GB for Flash-Next), installs systemd user units,
-starts the model server, waits for the health check and runs the smoke test.
-Nothing needs sudo; linger is already on, so the services outlive the SSH
-session. Nothing starts at boot. The pages and the model server start when
-someone asks for them (`spark/service.sh start`, the page, a bake) and never
-restarts itself.
+(22 GB for Qwen3.8-27B, 133 GB for Flash-Next), installs systemd user units
+(`frank install`), starts the model server, waits for the health check and
+runs the smoke test. Nothing needs sudo; linger is already on, so the
+services outlive the SSH session. Nothing starts at boot. The pages and the
+model server start when someone asks for them (`frank start`, the control
+page, a bake) and never restart themselves.
 Rerunning it is safe. The downloads are the slow part: this Spark gets 20 to
 30 MB/s from Hugging Face, so a 100 GB model takes an hour or more.
 
-Back on the Mac:
+The Spark runs everything. From any browser on the LAN there is nothing to
+install and no key:
 
-    make panel                        # control page at http://omega.local:8088
-    make chat                         # chat page at http://omega.local:8089
-    make tunnel &                     # localhost:8080 (and :8081) -> Spark
-    make agent-install
-    make doctor                       # models, context window, tok/s, thinking and tool-call check
-    make agent                        # interactive session in the current directory
+    http://omega.local:8089               # the chat page; the gear in the footer is the control page
+    http://omega.local:8080               # llama.cpp's own page for the served model
 
-Then the test that decides whether a profile is worth using, on the Spark so
-it does not depend on the laptop staying awake:
+The chat page comes up at boot by itself. A model server does not: start it
+from the control page, or in a terminal on the Spark with `frank start`.
+
+Then the test that decides whether a profile is worth using, run on the Spark
+so it does not depend on anything you carry around:
 
     python3 scripts/context-test.py --base-url http://127.0.0.1:8080/v1 --api-key KEY --sizes 100,250,500
 
-The agent runs anywhere with network access to the Spark, and does not need
-this checkout there. The control page prints the command, which looks like
-this:
-
-    FRANK_BASE_URL=http://omega.local:8080/v1 \
-    FRANK_API_KEY=... \
-    uvx --from "frank-local @ http://omega.local:8088/dist/<hash>/frank_local-0.3.0.tar.gz" frank
-
-To run it on the Spark itself: `spark/bootstrap.sh --agent`, then
-`agent/.venv/bin/frank`.
+The Connect box on the control page also prints a `uvx` line for running the
+agent on another machine that can reach the Spark; `spark/bootstrap.sh` links
+`frank` into `~/.local/bin` for running it here.
 
 ## The frank command
 
-`bin/frank` starts frank in the current directory, already pointed at the
-model server. `spark/bootstrap.sh` links it into `~/.local/bin` on the Spark,
-and `make frank-command` does the same on a Mac, where it talks to the Spark
-over the network:
+`bin/frank` starts the agent in the current directory, already pointed at the
+model server; `spark/bootstrap.sh` links it into `~/.local/bin` on the Spark.
+In a terminal there (over SSH from wherever you happen to be):
 
-    ssh omega.local
     cd ~/Development/steel
     frank                             # or frank -c to resume the last session here
 
-Nothing is loaded after the Spark starts. `frank-start` lists the downloaded
-models with the memory each wants free, and the two pages. It starts the one
-model you pick and the pages you pick, nothing else, waits until the model
-answers and runs `frank` with whatever options it was given. Picking another
-model stops the one that is running; the pick goes into `config/spark.env`, and
-a model that leaves less than `SAFETY_GB` free once loaded is stopped again.
-`--server` stops before the agent.
+Nothing is loaded after the Spark starts. `frank start` lists the downloaded
+models with the memory each wants free, and the chat page. It starts the one
+model you pick and the pages you pick, nothing else, and waits until the
+model answers. Picking another model stops the one that is running; the pick
+goes into `config/spark.env`, and a model that leaves less than `SAFETY_GB`
+free once loaded is stopped again. `frank start c` starts the chat page
+alone.
 
 Run in your home folder, it lists `~/Development`, most recently changed
 first, and starts in the one you pick. Paste a git URL at that prompt, or run
 `frank <git url>` anywhere, and it clones the repository into `~/Development`
-first (or opens the folder if it is already there). Over SSH it runs inside tmux, one
-session per directory, so a dropped connection or a closed laptop leaves the
-agent working; `frank` in the same folder attaches to it again, and Ctrl-b d
-leaves it running on purpose. Quitting the agent leaves a shell in the
-project. Any frank option passes through (`frank --effort max`, `frank
---doctor`). `FRANK_TMUX=0` turns tmux off.
+first (or opens the folder if it is already there). Any frank option passes
+through (`frank --effort max`, `frank --doctor`). The agent lives in the
+terminal you start it in; the chat page keeps its sessions on the Spark, so
+work that should outlast the connection goes there.
 
-On the Spark the agent works on the Spark's copy of a project, so a project
-has to be cloned or synced there first. To make plain `ssh frank` land in
-the list, add this to `~/.ssh/config` on the Mac:
+To make plain `ssh frank` land in the project list from another machine, add
+this to `~/.ssh/config` there:
 
     Host frank
         HostName omega.local
@@ -442,49 +441,70 @@ the list, add this to `~/.ssh/config` on the Mac:
         ForwardAgent yes
         RemoteCommand bash -lc frank
 
-ForwardAgent lets git inside the session push with the Mac's keys; the
-session keeps a stable link to whichever connection is current.
+ForwardAgent lets git inside the session push with your own keys.
+
+## The one command
+
+The control plane is `frank` itself, in a terminal on the Spark:
+
+    frank start [KEY] [c]      # start a model (pick one if no KEY) and the chat page; frank start c starts the page alone
+    frank stop [model|chat|all]
+    frank restart              # restart the model server
+    frank switch KEY [long]    # stop whatever serves and start KEY (vllm, llama or comfy)
+    frank status               # memory, GPU, units, endpoints
+    frank list                 # every profile, with whether the weights are on disk
+    frank pull KEY             # download a profile's weights
+    frank logs [unit]          # follow the model server's log
+    frank install              # write the systemd units and link frank into ~/.local/bin
+
+`frank` with no arguments is the agent, as before. One model serves at a time:
+switching stops the running unit and starts the profile's. The systemd units
+(`llama-server`, `vllm`, `comfy`, `frank-chat`) all exec `frank serve`, so a
+switch only rewrites `config/spark.env` and restarts.
 
 ## Control page
 
-`spark/panel.py` is a small page served from the Spark, standard library only,
-installed as the user unit `frank-panel` by the bootstrap. It is on the LAN at
-http://omega.local:8088 (`make panel` opens it). There is no login.
+The control page is a tab of the chat app: http://omega.local:8089/control.
+There is no login.
 
 It shows what is being served, the context window and memory, and has buttons
 for start, stop and restart. Downloads in progress get a bar each, with speed
-and a finish time. The profile table lists every vLLM and llama.cpp profile
-with its window range, how it thinks, its tool parser and whether the weights
-are on disk; pick one, pick a window and it rewrites `config/spark.env` on the
-Spark, reinstalls the unit and restarts. Weights can be pulled from the same
-table. The Reliability table ranks every model measured so far by how far it
-stays exact, with the codes it got right at each prompt size and its decode and
-read-in speed, and says which model a running bake-off is on. The Connect box prints the full command for Claude Code and for frank
-against whichever host name you choose, with copy buttons, and two tests: one
-request to `/v1/messages`, which is what Claude Code needs, and the
-tool-calling check. The host list has every name the Spark answers to
-(`omega.local` on the LAN, the bare name for Tailscale or a DNS entry of your
-own, its addresses) and a box for any other. Both commands work on any
-machine that can reach the Spark: the page hands frank out as an installable
-archive, so its command is two variables and one `uvx` line. Output of whatever ran last is at the bottom, next to the
-service logs. The page updates itself over server-sent events.
+and a finish time. The profile table lists every vLLM, llama.cpp and ComfyUI
+profile with its window range, how it thinks, its tool parser and whether the
+weights are on disk; pick one, pick a window and it rewrites
+`config/spark.env` on the Spark and restarts. Weights can be pulled from the
+same table. The Reliability table ranks every model measured so far by how
+far it stays exact, with the codes it got right at each prompt size and its
+decode and read-in speed, and says which model a running bake-off is on. The
+Connect box prints the full command for Claude Code and for frank against
+whichever host name you choose, with copy buttons, and two tests: one request
+to `/v1/messages`, which is what Claude Code needs, and the tool-calling
+check. The host list has every name the Spark answers to (`omega.local` on
+the LAN, the bare name for Tailscale or a DNS entry of your own, its
+addresses) and a box for any other. Both commands work on any machine that
+can reach the Spark: the page hands frank out as an installable archive, so
+its command is two variables and one `uvx` line. Output of whatever ran last
+is at the bottom, next to the service logs. The page updates itself over
+server-sent events. The API behind it (`/api/control`) is what `/model` uses
+when the agent runs anywhere, Spark or not: there is no local/remote split
+any more, only HTTP to the chat page.
 
-`PANEL_HOST=0.0.0.0` in `config/spark.env` is what puts it on the LAN. Set it
-to `127.0.0.1` to keep the page to the SSH tunnel (http://localhost:8088 with
-`make tunnel` running). The page shows the API key and can restart services,
-and anyone on the network can open it.
-A profile switched from the page changes `config/spark.env` on the Spark,
-which is the copy that counts: `make deploy` sends the Mac's only when the
-Spark has none. `make vllm-switch` changes both.
+`WEB_HOST=0.0.0.0` in `config/spark.env` is what puts it on the LAN;
+`WEB_PORT` is the port it listens on, 8089 by default. Set the host to
+`127.0.0.1` to keep both pages on the Spark itself. The page shows the API
+key and can restart services, and anyone on the network can open it. A
+profile switched from the page rewrites `config/spark.env`, which is machine
+state and not in git: the page's switch is the one that counts.
 
 ## Chat page
 
 The `frank-chat` unit runs `frank --web`, which is frank in the browser at
-http://omega.local:8089 (`make chat` opens it). It looks like ChatGPT or Claude
+http://omega.local:8089. It looks like ChatGPT or Claude
 on the web, with the chats down the side, and each chat is a frank session in a
 project folder on the Spark, with the same tools, thinking levels and permission
 prompts as the terminal. A new chat asks which folder; the list is the folders
-used lately and then the rest of `~/Development`.
+used lately and then the rest of `~/Development`. The gear in the footer is
+the control page.
 
 The page and the `frank` command share the session files in `agent/.frank/`.
 Terminal sessions show up on the page, `frank -c` in a project folder resumes
@@ -500,44 +520,47 @@ does, the model request or the shell command included. Slash commands work in
 the message box too; `/clear` starts a new chat.
 
 Like the control page it is started by hand, needs no model to be running, and
-listens where `PANEL_HOST` says, so it is on the LAN with the shipped config.
+listens where `WEB_HOST` and `WEB_PORT` in `config/spark.env` say, so it is on
+the LAN with the shipped config.
 There is no login. Anyone who can reach port 8089 can have the agent run
-commands on the Spark as you. `PANEL_HOST=127.0.0.1` keeps both pages to the
-SSH tunnel, which forwards 8089 as well. Elsewhere, `frank --web` serves the
+commands on the Spark as you. `WEB_HOST=127.0.0.1` keeps both pages on the
+Spark itself. Elsewhere, `frank --web` serves the
 same page for the sessions on that machine, on 127.0.0.1 unless `--host` says
 otherwise.
 
 ## Day to day
 
-    make status                       # memory, GPU, services, endpoints
-    make logs                         # follow the main server
-    make restart | stop | start
-    make smoke                        # tool-calling check through the tunnel
-    make switch MODEL=deepseek-v4-flash   # llama.cpp backend: change profile and restart
-    make test                         # agent unit tests
+In a terminal on the Spark, or over SSH:
 
-vLLM profile changes go through one target, which edits `config/spark.env`
-here and on the Spark, reinstalls the unit and restarts:
+    frank status                          # memory, GPU, services, endpoints
+    frank logs                            # follow the main server
+    frank restart | stop | start          # start picks from the downloaded models
+    frank switch deepseek-v4-flash        # any backend: change profile and restart
+    frank pull qwen-image-2512            # download a profile's weights
+    cd agent && uv run pytest -q          # agent unit tests
 
-    make vllm-switch PROFILE=qwen3.8-27b LONG=1               # exact past 500k, slow
-    make vllm-switch PROFILE=qwen3.8-27b LONG=0               # the same model at its native 256k
-    make vllm-switch PROFILE=qwen3.8-flash-next LONG=0        # fast, exact inside 256k
+vLLM profile changes go the same way; the optional second word sets the
+context length:
+
+    frank switch qwen3.8-27b 1               # exact past 500k, stretched to what fits
+    frank switch qwen3.8-27b 0               # the same model at its native 256k
+    frank switch qwen3.8-flash-next 0        # fast, exact inside 256k
 
 Each profile is its own download; the bootstrap pulls only the one in
-`config/spark.env`, so run `spark/vllm.sh pull <profile>` on the Spark, or use
-the page, before switching to another. To try a profile in the foreground
-first: `systemctl --user stop vllm; spark/vllm.sh serve qwen3.8-27b`.
+`config/spark.env`, so run `frank pull <profile>` on the Spark, or use the
+control page, before switching to another. To try a profile in the foreground
+first: `systemctl --user stop <unit>; frank serve <backend> <key>`.
 
 Memory is checked before a model starts (`MIN_FREE_GB` in each profile), and
 the start waits until the available memory has held steady for 30 seconds. A
 server that was just stopped or killed takes a while to give its memory back,
 and a model that began loading in that gap stalled the Spark for hours, three
-times. `spark/preflight.sh` shows what is using the box if a start is
-refused; `FORCE=1` skips the check and the wait.
+times. `frank status` shows what is using the box if a start is refused;
+`FORCE=1` skips the check and the wait.
 
 Once loaded, a model must leave `SAFETY_GB` free, 10 GB unless
-`config/spark.env` says otherwise. A switch from the page, `service.sh` or
-`vllm.sh` stops a model that leaves less, and says so. While a bake measures
+`config/spark.env` says otherwise. A switch from the page or `frank switch`
+stops a model that leaves less, and says so. While a bake measures
 a model it also watches the memory and stops the server if it stays under
 `GUARD_GB` (3 GB) for four seconds.
 
@@ -575,12 +598,20 @@ this unnecessary.
 `frank` is a Python package in `agent/`. It streams from any OpenAI-compatible
 endpoint and gives the model: `bash` with a persistent working directory,
 `read_file`, `write_file`, `edit_file` (exact-match replace with a diff),
-`glob_files`, `grep_files`, `list_dir`, `web_fetch`, `todo_write` and
-`spawn_subagent` (a fresh read-only agent whose report comes back as the tool
-result, optionally on the sidekick model). Permissions ask before anything
+`glob_files`, `grep_files`, `list_dir`, `web_fetch` and `todo_write`. Permissions ask before anything
 that changes state, with an allowlist for obviously safe commands. The
 context window is read from the server, tool output limits scale with it, and
 the history is summarised when it fills. Sessions are saved and resumable.
+
+`/model` in a session numbers the models it can switch between, marks the one
+being served and says which are not downloaded yet; `/model N` switches to
+number N, and `/model <key>` works too. The switch stops the running model,
+starts the new one (minutes) and waits until it answers, then carries the
+session on with it. If the new profile never comes up, the switch reports why
+and puts the old one back, so the session still has a model to talk to. On
+the Spark the agent runs the same switch the control page would; from
+elsewhere it asks the control page over the LAN. The switch needs the new
+profile's weights on disk.
 
 Thinking has five levels (`--effort off|low|medium|high|max`, default `max`).
 On a model that reasons natively the agent translates the level into whatever
@@ -593,7 +624,7 @@ and the levels change how much work that block has to do. Details in
 The prompts are in `agent/frank_local/prompts/` as Markdown: the system
 prompt (identity, how the session works, delivering work, working with code,
 writing as the user, writing for the user, planning), the user's standing
-instructions, the thinking protocol, the subagent brief, the compaction
+instructions, the thinking protocol, the compaction
 brief, and the tool descriptions. A file named `<name>.local.md` replaces
 `<name>.md` and is ignored by git, so `user.local.md` is the place for
 instructions of your own that should travel with the agent. They are modeled on the instructions Claude Code runs under.
@@ -658,13 +689,14 @@ licenses.
 - More than one answer per size for the leaders. The bake-off asks once at
   temperature 0. `context-test.py --samples K` asks again at the server's own
   sampling, which costs only the answer once the prompt is cached.
-- Two slots on llama.cpp. With one, a subagent's request pushes the main
+- Two slots on llama.cpp. With one, a second request pushes the main
   conversation out of the cache and the next turn reads it all again, about
   40 minutes at 500k for DeepSeek. `-np 2 --kv-unified` keeps both; vLLM
-  already takes four requests at once.
+  already takes four requests at once. A handoff runs in series and needs
+  no second slot; the model servers never spawn anything.
 - The older llama.cpp profiles (`glm-4.5-air`, `gpt-oss-120b`, `qwen3-235b`)
-  have not been run. `pull-model.sh` checks the repo before downloading and
+  have not been run. `frank pull` checks the repo before downloading and
   says which line to fix.
 - Memory headroom. `MEM_UTIL` values are what worked on the night, with a
-  desktop session and a download running. `spark/preflight.sh` and the
+  desktop session and a download running. `frank status` and the
   control page show what is in use.

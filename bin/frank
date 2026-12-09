@@ -6,23 +6,18 @@
 #   frank <git url>        # clone the repository into ~/Development and start in it
 #   frank --web            # the chat page, on the same sessions (the frank-chat unit runs this)
 #
-# `make frank-command` (Mac) and spark/bootstrap.sh (Spark) link this file into
-# ~/.local/bin. On the Spark it talks to the server on localhost, elsewhere to SPARK_HOST
-# from config/spark.env; FRANK_BASE_URL and FRANK_API_KEY override both.
-#
-# Over SSH it runs inside tmux, one session per directory, so a dropped connection leaves
-# the agent working. Running frank in the same directory again attaches to that session.
-# Quitting the agent leaves a shell there; exit it to close the session. FRANK_TMUX=0
-# turns tmux off, FRANK_PROJECTS changes the folder the list and new clones go in.
+# spark/bootstrap.sh (or frank install) links this file into ~/.local/bin.
+# On the Spark it talks to the server on localhost, elsewhere to SPARK_HOST
+# from config/spark.env; FRANK_BASE_URL and FRANK_API_KEY override both. FRANK_PROJECTS
+# changes the folder the list and new clones go in.
 set -euo pipefail
 
 self=$0
-while [ -L "$self" ]; do   # follow the ~/.local/bin link back into the tree (no readlink -f on older macOS)
+while [ -L "$self" ]; do   # follow the ~/.local/bin link back into the tree (readlink -f is not everywhere)
     link=$(readlink "$self")
     case "$link" in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
 done
 ROOT=$(cd "$(dirname "$self")/.." && pwd)
-self=$ROOT/bin/frank
 
 if [ -f "$ROOT/config/spark.env" ]; then
     set -a; . "$ROOT/config/spark.env"; set +a
@@ -31,16 +26,6 @@ PORT=${PORT:-8080}
 if [ -d "$ROOT/.tools" ]; then   # on the Spark the tools, caches and Python live in the tree
     export PATH="$ROOT/.tools/bin:$PATH" UV_CACHE_DIR="$ROOT/.tools/uv-cache" UV_PYTHON_INSTALL_DIR="$ROOT/.tools/python"
 fi
-
-session_for() {  # tmux session name for a directory: its name, made unique if another one has it
-    local name path
-    name=$(basename "$1"); name=${name//[^A-Za-z0-9_-]/_}
-    path=$(tmux -L frank display-message -p -t "=$name" '#{session_path}' 2>/dev/null || true)
-    if [ -n "$path" ] && [ "$path" != "$1" ]; then
-        name="$name-$(printf '%s' "$1" | cksum | cut -c1-4)"
-    fi
-    printf '%s' "$name"
-}
 
 PROJECTS=${FRANK_PROJECTS:-$HOME/Development}
 
@@ -72,11 +57,7 @@ pick_project() {  # list the projects, most recently changed first, and cd into 
     fi
     for name in ${names[@]+"${names[@]}"}; do
         i=$((i + 1))
-        if [ -n "${SSH_CONNECTION:-}" ] && tmux -L frank has-session -t "=$(session_for "$dir/$name")" 2>/dev/null; then
-            printf '  %2d  %s  (running)\n' "$i" "$name"
-        else
-            printf '  %2d  %s\n' "$i" "$name"
-        fi
+        printf '  %2d  %s\n' "$i" "$name"
     done
     read -r -p "Number, a git URL to clone, or Enter to stay here: " choice
     if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#names[@]}" ]; then
@@ -88,32 +69,22 @@ pick_project() {  # list the projects, most recently changed first, and cd into 
     fi
 }
 
-if [ -z "${TMUX:-}" ] && [ "$#" -ge 1 ] && is_git_url "$1"; then
+if [ "$#" -ge 1 ] && is_git_url "$1"; then
     clone_repo "$1" || exit 1
     shift
-elif [ -z "${TMUX:-}" ] && [ "$#" -eq 0 ] && [ "$PWD" = "$HOME" ] && [ -t 0 ]; then
+elif [ "$#" -eq 0 ] && [ "$PWD" = "$HOME" ] && [ -t 0 ]; then
     pick_project
-fi
-
-if [ -z "${TMUX:-}" ] && [ -n "${SSH_CONNECTION:-}" ] && [ "${FRANK_TMUX:-1}" != 0 ] && [ -t 0 ] && command -v tmux >/dev/null; then
-    # git inside a long-lived session should use the keys of whichever connection is current
-    if [ -n "${SSH_AUTH_SOCK:-}" ] && [ -d "$HOME/.ssh" ]; then
-        ln -sfn "$SSH_AUTH_SOCK" "$HOME/.ssh/frank-agent.sock" && SSH_AUTH_SOCK=$HOME/.ssh/frank-agent.sock
-    fi
-    s=$(session_for "$PWD")
-    exec tmux -L frank -f "$ROOT/spark/tmux.conf" new-session -A -s "$s" -n frank -c "$PWD" -e "SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-}" \
-        "$(printf '%q ' "$self" "$@"); exec \$SHELL -l"
 fi
 
 if [ -z "${FRANK_BASE_URL:-}" ]; then
     # On the Spark the server is local even while no model is up (the chat page starts at boot).
     if [ -d "$ROOT/.tools" ] || curl -s -m 2 -o /dev/null "http://127.0.0.1:$PORT/v1/models" 2>/dev/null; then
-        FRANK_BASE_URL=http://127.0.0.1:$PORT/v1    # on the Spark, or through make tunnel
+        FRANK_BASE_URL=http://127.0.0.1:$PORT/v1    # on the Spark, or forwarded to localhost
     else
         FRANK_BASE_URL=http://${SPARK_HOST:-omega.local}:$PORT/v1
     fi
 fi
 export FRANK_BASE_URL FRANK_API_KEY=${FRANK_API_KEY:-${API_KEY:-local}}
-# frank --web: the chat page is on the LAN when the control page is (PANEL_HOST in spark.env)
-export FRANK_WEB_HOST=${FRANK_WEB_HOST:-${PANEL_HOST:-}} FRANK_PROJECTS_DIR=${FRANK_PROJECTS_DIR:-$PROJECTS}
+# frank --web binds from WEB_HOST/WEB_PORT in spark.env itself; config.py reads it.
+export FRANK_PROJECTS_DIR=${FRANK_PROJECTS_DIR:-$PROJECTS}
 exec uv run --quiet --project "$ROOT/agent" frank "$@"

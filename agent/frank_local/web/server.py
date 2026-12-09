@@ -4,7 +4,8 @@ This process serves the page, reads the session files for it, and relays between
 browser and one worker process per chat in use (worker.py), which runs the agent.
 
 There is no login. Anyone who can reach the port can have the agent run commands as
-this user, so it listens on 127.0.0.1 unless --host or web_host says otherwise. The Host
+this user, so it listens on 127.0.0.1 unless --host, web_host or WEB_HOST in
+config/spark.env says otherwise. The Host
 check and the X-Frank header only stop other web sites from using the page through the
 browser of someone who has it open.
 """
@@ -27,7 +28,7 @@ from urllib.parse import parse_qs, urlparse
 
 from prompt_toolkit.history import FileHistory
 
-from .. import __version__, thinking
+from .. import __version__, control, server, thinking
 from ..client import Client
 from ..config import Settings
 from ..session import Session, load_titles, save_title
@@ -38,6 +39,8 @@ STATIC = {
     "/": ("page.html", "text/html"),
     "/chat.js": ("chat.js", "text/javascript"),
     "/markdown.js": ("markdown.js", "text/javascript"),
+    "/control": ("control.html", "text/html"),
+    "/control.js": ("control.js", "text/javascript"),
 }
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
        "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -398,6 +401,36 @@ class Handler(BaseHTTPRequestHandler):
             elif m := re.fullmatch(r"/api/chats/([^/]+)/events", url.path):
                 after = self.headers.get("Last-Event-ID") or (parse_qs(url.query).get("after") or ["0"])[0]
                 self.events(hub.chat(m.group(1)), int(after) if str(after).isdigit() else 0)
+            elif url.path == "/api/control":
+                self.send(200, control.snapshot())
+            elif url.path == "/api/control/results":
+                self.send(200, control.results())
+            elif url.path == "/api/control/logs":
+                unit = (parse_qs(url.query).get("unit") or ["vllm"])[0]
+                if unit not in control.LOG_UNITS:
+                    self.send(400, {"error": "unknown unit"})
+                else:
+                    text = control.run(["journalctl", "--user", "-u", f"{unit}.service", "-n", "300", "--no-pager", "-o", "cat"], timeout=8)
+                    self.send(200, {"unit": unit, "log": re.sub(r"\x1b\[[0-9;]*m", "", text)[-40000:] or "(no log lines)"})
+            elif url.path == "/api/control/events":  # the control page's state stream
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    while True:
+                        self.wfile.write(b"data: " + json.dumps(control.snapshot()).encode() + b"\n\n")
+                        self.wfile.flush()
+                        time.sleep(1)
+                except OSError:  # the browser went away
+                    pass
+            elif url.path.startswith("/dist/") and url.path.endswith(".tar.gz"):
+                # whatever hash was asked for, the current build is what there is to give
+                archive = control.frank_archive()
+                if not archive["data"]:
+                    self.send(404, {"error": "no agent/ directory in this tree"})
+                else:
+                    self.send(200, archive["data"], "application/gzip", {"Cache-Control": "public, max-age=31536000, immutable"})
             else:
                 self.send(404, {"error": "not found"})
         except KeyError:
@@ -438,13 +471,28 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self.allowed():
             return
-        # Another site cannot set this header on a request to here, so it cannot press the buttons.
-        if self.headers.get("X-Frank") != "1":
+        # Another site cannot set these headers on a request to here, so it cannot press the buttons.
+        if self.headers.get("X-Frank") != "1" and self.headers.get("X-Frank-Panel") != "1":
             return self.send(403, {"error": "missing X-Frank header"})
         hub = self.hub
         path = urlparse(self.path).path
         try:
             body = self.body()
+            if path == "/api/control/action" or path in ("/api/cancel", "/api/downloads/clear"):
+                # The control surface: switches, pulls, starts, stops. The same header
+                # the control page sends; a site on another origin cannot set it.
+                if self.headers.get("X-Frank-Panel") != "1":
+                    return self.send(403, {"error": "missing X-Frank-Panel header"})
+                if path == "/api/cancel":
+                    control.JOBS.cancel()
+                    return self.send(200, {"ok": True})
+                if path == "/api/downloads/clear":
+                    control.clear_downloads()
+                    return self.send(200, {"ok": True})
+                name, argv, *extra = control.build_action(body, server.config())
+                env = extra[0] if extra else None
+                control.JOBS.start(name, argv, env)
+                return self.send(200, {"ok": True, "job": name})
             if path == "/api/chats":
                 chat = hub.create(str(body.get("cwd") or ""))
                 hub.send(chat, str(body.get("text") or ""), body.get("effort"), body.get("mode"))
@@ -467,6 +515,9 @@ class Handler(BaseHTTPRequestHandler):
         except KeyError:
             self.send(404, {"error": "no such chat"})
         except Conflict as e:
+            self.send(409, {"error": str(e)})
+        except RuntimeError as e:
+            # a control action while another job is still running: answer, do not crash
             self.send(409, {"error": str(e)})
         except ValueError as e:
             self.send(400, {"error": str(e)})

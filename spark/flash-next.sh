@@ -10,9 +10,9 @@
 # commit, so this never follows a moving branch; review the diff before
 # raising FLASH_REF.
 #
-#   spark/vllm.sh pull qwen3.8-flash-next   # the weights, into models/hf-cache
+#   frank pull qwen3.8-flash-next           # the weights, into models/hf-cache
 #   spark/flash-next.sh setup               # clone, build the image, prepare the hybrid layout
-#   spark/flash-next.sh serve               # setup if needed, then foreground; vllm.sh serve calls this
+#   spark/flash-next.sh serve               # setup if needed, then foreground; frank serve vllm calls this
 #   spark/flash-next.sh build               # just the image, e.g. while the weights download
 #   spark/flash-next.sh refit               # forget the fitted window and try the full one again
 #   spark/flash-next.sh status | logs | stop

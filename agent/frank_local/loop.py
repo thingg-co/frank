@@ -14,7 +14,7 @@ from . import prompts, thinking
 from .client import Client, ContextOverflow, ToolCall, Turn
 from .config import Settings
 from .permissions import PermissionManager
-from .prompt import build_system_prompt, subagent_system_prompt
+from .prompt import build_system_prompt
 from .render import UI
 from .session import Session
 from .tools import Registry, ToolContext, ToolResult, build_registry, truncate_middle
@@ -44,7 +44,6 @@ class Agent:
         registry: Registry | None = None,
         permissions: PermissionManager | None = None,
         session: Session | None = None,
-        depth: int = 0,
         system_prompt: str | None = None,
         context_window: int | None = None,
     ):
@@ -52,11 +51,7 @@ class Agent:
         self.client = client
         self.ui = ui
         self.cwd = Path(cwd)
-        self.depth = depth
-        self.registry = registry or build_registry(
-            read_only=settings.permission_mode == "readonly",
-            allow_subagents=depth < settings.max_subagent_depth,
-        )
+        self.registry = registry or build_registry(read_only=settings.permission_mode == "readonly")
         self.permissions = permissions or PermissionManager(settings.permission_mode, ui.ask_permission, settings.allowed_commands)
         self.session = session
         self.context_window = int(context_window or settings.context_window or 32768)
@@ -144,7 +139,7 @@ class Agent:
     def hold(self) -> Iterator[None]:
         """Have the session to ourselves: no other process can start a turn in it meanwhile, and
         whatever it added since we last looked is picked up first. Raises SessionBusy."""
-        if self.session is None or self.depth:
+        if self.session is None:
             yield
             return
         with self.session.turn(self.owner):
@@ -183,8 +178,6 @@ class Agent:
 
     def refresh_system_prompt(self) -> bool:
         """Rebuild the system prompt, reading the instruction files again. True if it changed."""
-        if self.depth:  # a subagent keeps the prompt it was given
-            return False
         new = build_system_prompt(self.settings, self.cwd, self.client.model)
         changed = new != self.messages[0]["content"]
         self.system_prompt = new
@@ -388,24 +381,3 @@ class Agent:
         self._floor = 1
         self.ctx.state.clear()
 
-    # ---- subagents ------------------------------------------------------------
-    def spawn_child(self, read_only: bool = True) -> "Agent | None":
-        s = self.settings
-        if self.depth >= s.max_subagent_depth:
-            return None
-        client = self.client
-        window = self.context_window
-        if s.subagent_base_url or s.subagent_model:
-            client = Client(s, base_url=s.subagent_base_url or None, api_key=s.subagent_api_key or None, model=s.subagent_model or None)
-            info = client.probe()
-            window = info.get("context") or window
-        ro = read_only or s.permission_mode == "readonly"
-        registry = build_registry(read_only=ro, allow_subagents=False)
-        perms = PermissionManager("readonly", self.ui.ask_permission) if ro else self.permissions
-        child = Agent(
-            s, client, self.ui.child(), self.cwd,
-            registry=registry, permissions=perms, session=None, depth=self.depth + 1,
-            system_prompt=subagent_system_prompt(self.system_prompt), context_window=window,
-        )
-        child.ctx.state["read_files"] = set(self.ctx.state.get("read_files", set()))
-        return child

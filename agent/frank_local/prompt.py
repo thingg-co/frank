@@ -88,7 +88,3 @@ def build_system_prompt(settings: Settings, cwd: Path, model: str) -> str:
         user_instructions=prompts.load("user").strip(),
         instructions=instructions_block(cwd, settings.system_prompt_extra),
     )
-
-
-def subagent_system_prompt(parent_prompt: str) -> str:
-    return parent_prompt.rstrip() + "\n\n# Subagent brief\n\n" + prompts.load("subagent")

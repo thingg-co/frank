@@ -89,7 +89,7 @@ header { display: flex; align-items: center; gap: 10px; min-height: 50px; paddin
 .md .box { font-family: var(--mono); }
 .code { margin: .7em 0; border: 1px solid var(--line); border-radius: 8px; background: var(--code); overflow: hidden; }
 .code-head { display: flex; justify-content: space-between; align-items: center; padding: 2px 6px 2px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
-.code pre { margin: 0; padding: 10px 12px; overflow-x: auto; }
+.code pre { margin: 0; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .code pre code { background: none; padding: 0; font-size: 13px; }
 button.copy, .msg-acts button { background: none; border: 0; color: var(--muted); font-size: 12px; padding: 3px 7px; border-radius: 5px; }
 button.copy:hover, .msg-acts button:hover { background: var(--line); color: var(--ink); }
@@ -109,8 +109,7 @@ details.tool { border: 1px solid var(--line); border-radius: 8px; background: va
 details.tool > summary { display: flex; align-items: baseline; gap: 6px; padding: 5px 10px; list-style: none; font-size: 13.5px; min-width: 0; }
 details.tool > summary::-webkit-details-marker { display: none; }
 details.tool .name { font-family: var(--mono); font-weight: 600; flex: none; }
-details.tool .sum, details.tool .latest { font-family: var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-details.tool .latest { flex: 1 1 30%; opacity: .8; }
+details.tool .sum { font-family: var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 details.tool .ico { flex: none; width: 1em; text-align: center; color: var(--muted); }
 details.tool .ico::before { content: "○"; }
 details.tool.running .ico::before { content: "◐"; display: inline-block; animation: spin 1s linear infinite; color: var(--accent); }
@@ -121,9 +120,6 @@ details.tool.error { border-color: color-mix(in srgb, var(--bad) 45%, var(--line
 .tbody > .md { margin-top: 8px; font-size: 14px; }
 pre.out, pre.args { margin: 8px 0 0; padding: 8px 10px; max-height: 420px; overflow: auto; background: var(--code); border-radius: 6px; font: 12.5px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .da { color: var(--ok); } .dd { color: var(--bad); } .dh { color: var(--muted); }
-.subline { font: 12.5px/1.5 var(--mono); color: var(--muted); padding-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.subline .name { color: var(--ink); font-weight: 600; }
-.subline.err { color: var(--bad); }
 .todos ul { list-style: none; margin: 4px 0; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: 14px; }
 .todos li { margin: 2px 0; }
 .todos li.done, .todos li.completed { color: var(--muted); text-decoration: line-through; }
@@ -189,7 +185,7 @@ body.running #send .halt { display: inline; font-size: 13px; }
     <input id="filter" type="search" placeholder="Search chats" aria-label="Search chats">
   </div>
   <nav id="list" aria-label="Chats"></nav>
-  <div class="side-foot"><span id="model"></span><span id="version" class="muted"></span></div>
+  <div class="side-foot"><span id="model"></span><a id="control-link" href="/control" title="Control: models, pulls, status">⚙</a><span id="version" class="muted"></span></div>
 </aside>
 <div id="shade"></div>
 <main>

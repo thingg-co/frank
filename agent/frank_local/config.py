@@ -1,4 +1,12 @@
-"""Settings: defaults, then config file, then FRANK_* environment, then CLI flags."""
+"""Settings: defaults, then config file, then FRANK_* environment, then CLI flags.
+
+Ports live in one file: config/spark.env in the frank tree names the model port,
+the comfy port and the page port (WEB_HOST, WEB_PORT), and bin/frank and the
+control page read it from there. For the web page WEB_HOST
+and WEB_PORT act as defaults: a config file's web_host and web_port, a
+FRANK_WEB_HOST / FRANK_WEB_PORT environment variable, or --host and --port still
+win.
+"""
 
 from __future__ import annotations
 
@@ -39,19 +47,15 @@ class Settings:
     compact_threshold: float = 0.75      # compact when prompt tokens exceed this share of the window
     reasoning_effort: str = "max"        # off | low | medium | high | max; max is the deepest each model has
     thinking: str = "auto"               # auto | native | prompted | off; auto picks by model name (see thinking.py)
-    show_thinking: bool = False
+    show_thinking: bool = True           # reasoning prints in grey, in finished lines, as it streams
     send_reasoning_back: bool = True     # keep the model's reasoning in the history it is sent back
     permission_mode: str = "ask"         # ask | auto | readonly
     allowed_commands: list[str] = field(default_factory=list)  # extra bash prefixes that never prompt
     max_tool_output_chars: int = 0        # 0: scale with the context window, about a tenth of it
     max_iterations: int = 100            # tool-call rounds per user turn
     bash_timeout: int = 120
-    max_subagent_depth: int = 1
-    subagent_base_url: str = ""          # empty: same server as the main model
-    subagent_model: str = ""
-    subagent_api_key: str = ""
-    web_host: str = ""                   # frank --web listens here; empty: 127.0.0.1, this machine only
-    web_port: int = 8089
+    web_host: str = ""                   # frank --web listens here; empty: WEB_HOST in config/spark.env, else 127.0.0.1
+    web_port: int = 8089                 # or WEB_PORT in config/spark.env
     projects_dir: str = "~/Development"  # the web page offers the folders in it for a new chat
     name: str = "Frank"                  # how the agent refers to itself in the system prompt
     system_prompt_extra: str = ""        # appended to the system prompt (project rules, style)
@@ -97,6 +101,12 @@ def _coerce(f_type: Any, value: Any) -> Any:
     return value
 
 
+def spark_env() -> dict[str, str]:
+    """config/spark.env of this machine's frank tree, if there is one."""
+    from .server import read_env  # server owns the KEY=VALUE reader
+    return read_env(REPO_DIR / "config" / "spark.env")
+
+
 def load_settings(overrides: dict[str, Any] | None = None) -> Settings:
     data: dict[str, Any] = {}
     for p in _config_paths():
@@ -109,6 +119,10 @@ def load_settings(overrides: dict[str, Any] | None = None) -> Settings:
         env = os.environ.get("FRANK_" + name.upper())
         if env is not None:
             data[name] = env
+    spark = spark_env()
+    for name, key in (("web_host", "WEB_HOST"), ("web_port", "WEB_PORT")):
+        if name not in data and spark.get(key):
+            data[name] = spark[key]
     for k, v in (overrides or {}).items():
         if v is not None:
             data[k] = v

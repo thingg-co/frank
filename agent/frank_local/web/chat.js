@@ -149,31 +149,35 @@ class Call {
       parent.append(this.el);
       return;
     }
-    this.latest = el("span", { class: "latest" });
+    this.body = el("div", { class: "tbody" });
     this.el = el("details", { class: "tool queued" },
       el("summary", {}, el("span", { class: "ico" }), el("span", { class: "name" }, this.name), " ",
-        el("span", { class: "sum" }, tc.summary || ""), this.latest),
-      this.body = el("div", { class: "tbody" }));
+        el("span", { class: "sum" }, tc.summary || "")),
+      this.body);
+    this.stream = null;   // the live output block a streaming tool fills
+    this.streamChars = 0;
     const a = this.args;
     if (this.name === "bash" && a.command) this.body.append(el("pre", { class: "args" }, "$ " + a.command));
     else if (this.name === "write_file" && typeof a.content === "string") this.body.append(outPre(a.content, false));
-    else if (this.name === "spawn_subagent" && a.task) this.body.append(el("div", { class: "md args", html: Markdown.render(a.task) }));
     else if (!["read_file", "edit_file", "list_dir", "glob_files", "grep_files", "web_fetch"].includes(this.name) && Object.keys(a).length)
       this.body.append(el("pre", { class: "args" }, JSON.stringify(a, null, 2)));
     parent.append(this.el);
   }
   start() { this.started = true; this.el.classList.remove("queued"); this.el.classList.add("running"); }
-  sub(name, summary) {
-    this.body.append(el("div", { class: "subline" }, el("span", { class: "name" }, name), " ", summary || ""));
-    this.latest.textContent = " › " + name + " " + (summary || "");
-  }
-  subResult(error, text) {
-    if (error && text) this.body.append(el("div", { class: "subline err" }, text.split("\n")[0].slice(0, 300)));
-  }
-  note(level, text) { this.body.append(el("div", { class: "subline " + (level === "error" ? "err" : "") }, text)); }
   display(text) {
-    if (this.name === "todo_write") return;
+    if (this.name === "todo_write" || !text.trim()) return;
     this.body.append(outPre(text, false));
+  }
+  chunk(s) {
+    // Terminal-style live output: it appends as it arrives and scrolls itself to the bottom.
+    if (!this.stream) this.body.append(this.stream = el("pre", { class: "out live" }));
+    if (this.streamChars < 120000) {
+      this.streamChars += s.length;
+      this.stream.textContent += s;
+      if (this.streamChars >= 120000) this.stream.textContent += "\n… live output paused; the result follows …";
+    }
+    this.stream.scrollTop = this.stream.scrollHeight;
+    if (atBottom()) toBottom();
   }
   done(content) {
     this.started = true;
@@ -181,9 +185,13 @@ class Call {
     const error = content.startsWith("error");
     this.el.classList.remove("queued", "running");
     this.el.classList.add(error ? "error" : "ok");
-    if (this.latest) this.latest.textContent = "";
-    if (this.name === "spawn_subagent" && !error) this.body.append(el("div", { class: "md report", html: Markdown.render(content) }));
-    else this.body.append(outPre(content, this.name === "edit_file" && !error));
+    if (this.stream) {  // what streamed live stays; replace it with the whole result
+      this.stream.classList.remove("live");
+      this.stream.textContent = content;
+      this.stream.scrollTop = 0;
+    } else {
+      this.body.append(outPre(content, this.name === "edit_file" && !error));
+    }
     if (error) this.el.title = content.split("\n")[0].slice(0, 200);
   }
 }
@@ -224,8 +232,7 @@ class View {
     if (pending) this.pending = turn;
     return turn;
   }
-  note(level, text, depth) {
-    if (depth && this.running) return this.running.note(level, text);
+  note(level, text) {
     (this.reply || this.root).append(el("div", { class: "note " + (level || "info") }, text));
     if (atBottom()) toBottom();
   }
@@ -281,21 +288,21 @@ class View {
       case "record": this.record(ev.record); break;
       case "text": this.ensureLive().addText(ev.s); break;
       case "reasoning": this.ensureLive().addReasoning(ev.s); break;
-      case "tool":
-        if (ev.depth) { if (this.running) this.running.sub(ev.name, ev.summary); }
-        else {
-          const call = this.queue.find((c) => c.name === ev.name && !c.started);
-          if (call) { call.start(); this.running = call; }
-        }
+      case "tool": {
+        const call = this.queue.find((c) => c.name === ev.name && !c.started);
+        if (call) { call.start(); this.running = call; }
+        break;
+      }
+      case "tool_chunk":
+        if (this.running) this.running.chunk(ev.s || "");
         break;
       case "tool_result":
         if (!this.running || ev.display == null) break;
-        if (ev.depth) this.running.subResult(ev.error, ev.display);
-        else this.running.display(ev.display);
+        this.running.display(ev.display);
         break;
       case "permission": this.permission(ev); break;
       case "answered": this.answered(ev.id); break;
-      case "note": this.note(ev.level, ev.text, ev.depth); break;
+      case "note": this.note(ev.level, ev.text); break;
     }
   }
   permission(ev) {
@@ -306,7 +313,7 @@ class View {
     };
     const diff = ev.name === "edit_file";
     const card = el("div", { class: "perm" },
-      el("div", { class: "perm-head" }, el("b", {}, ev.name), ev.depth ? " (in the subagent)" : "", " wants to run"),
+      el("div", { class: "perm-head" }, el("b", {}, ev.name), " wants to run"),
       outPre(ev.detail || ev.summary || "", diff),
       el("div", { class: "perm-acts" },
         el("button", { type: "button", class: "primary", onclick: () => answer("y", card) }, "Allow"),

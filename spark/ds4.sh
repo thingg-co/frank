@@ -7,9 +7,9 @@
 # DSpark draft (6.5 GiB) goes beside it, where the server finds it and attaches it. The cache
 # costs about 4.3 KiB a token, so a full 1M window takes about 4 GiB.
 #
-#   spark/ds4.sh fetch     # the weights, resumable (vllm.sh pull calls this)
+#   spark/ds4.sh fetch     # the weights, resumable (frank pull calls this)
 #   spark/ds4.sh build     # clone under third_party/ at the pinned tag and build
-#   spark/ds4.sh serve     # foreground on PORT; vllm.sh serve calls this
+#   spark/ds4.sh serve     # foreground on PORT; frank serve vllm calls this
 #   spark/ds4.sh stop | logs
 #
 # The server takes no API key and trusts whatever reaches it, which on this LAN is fine. It

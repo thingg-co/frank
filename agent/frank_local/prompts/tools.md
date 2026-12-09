@@ -66,6 +66,3 @@ Fetch a URL and return its text with HTML tags stripped, truncated to `max_chars
 
 Replace the task list shown to the user. Pass the full list each time: `[{"content": "...", "status": "pending|in_progress|done"}]`. Keep at most one task in_progress. Use it for work with three or more steps, and mark steps done as you finish them rather than all at the end.
 
-## spawn_subagent
-
-Start a fresh agent with its own context to carry out one delimited task and report back. It has the same tools (read-only unless `read_only` is false) and the same permission rules, but cannot talk to the user. Use it for broad searches across many files, or for a self-contained piece of work whose details you do not need in your own context. Give it everything it needs in `task`: what to find or do, where to look, and what the report should contain. Its final message is returned as the tool result.

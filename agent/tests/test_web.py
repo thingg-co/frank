@@ -192,7 +192,7 @@ def test_rename_delete_and_commands(web):
     _, view = call(web, "GET", f"/api/chats/{sid}")
     assert call(web, "POST", f"/api/chats/{sid}/send", {"text": "/tools"})[0] == 200
     evs = events_until_done(web, sid, after=view["seq"])
-    assert any(e["type"] == "note" and "spawn_subagent" in e["text"] for e in evs)
+    assert any(e["type"] == "note" and "grep_files" in e["text"] for e in evs)
 
     assert call(web, "POST", f"/api/chats/{sid}/rename", {"title": "Greeting"})[0] == 200
     assert call(web, "GET", "/api/chats")[1]["chats"][0]["title"] == "Greeting"
@@ -233,3 +233,20 @@ def test_markdown_escapes_and_renders():
     assert "&lt;b&gt;" in out[2] and '<span>js</span>' in out[2]
     assert "<td>&lt;i&gt;</td>" in out[3]
     assert "☑" in out[4] and "<ol><li>one</li><li>two</li></ol>" in out[4]
+
+
+def test_control_action_while_a_job_runs_says_busy(web, monkeypatch):
+    """A second switch mid-job used to raise through do_POST and reset the
+    connection, which the page showed as "panel is not answering"; now it is
+    a 409 with the reason."""
+    from frank_local import control as ctl
+
+    def busy(name, argv, env=None):
+        raise RuntimeError(f"busy: {name} is still running")
+
+    monkeypatch.setattr(ctl, "build_action", lambda body, env: ("switch to x", ["true"]))
+    monkeypatch.setattr(ctl.JOBS, "start", busy)
+    status, data = call(web, "POST", "/api/control/action",
+                        {"action": "switch", "backend": "llama", "profile": "x"},
+                        headers={"X-Frank-Panel": "1"})
+    assert status == 409 and "busy" in data["error"]

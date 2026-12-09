@@ -8,7 +8,7 @@ set -euo pipefail
 load_env
 key=${1:-$MODEL}
 load_model "$key"
-gguf=$("$ROOT/spark/resolve-gguf.sh" "$key")
+gguf=$(FRANK_TREE="$ROOT" "$ROOT/agent/.venv/bin/python" -c "from frank_local import server; print(server.resolve_gguf('$key'))")
 bench=$(llama_bin llama-bench)
 log "benchmarking $key ($gguf)"
 "$bench" -m "$gguf" -ngl 999 -fa 1 -p 512 -n 128 -d 0,8192 -r 2 \

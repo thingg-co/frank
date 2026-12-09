@@ -13,12 +13,6 @@ model_list:
       api_base: os.environ/FRANK_OPENAI_BASE
       api_key: os.environ/FRANK_API_KEY
       timeout: 600
-  - model_name: sidekick
-    litellm_params:
-      model: openai/gpt-oss-20b
-      api_base: os.environ/FRANK_SIDEKICK_BASE
-      api_key: os.environ/FRANK_API_KEY
-      timeout: 600
 
 litellm_settings:
   drop_params: true          # strip Anthropic-only parameters the backend rejects

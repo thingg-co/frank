@@ -50,20 +50,40 @@ def test_ui_keeps_the_activity_and_says_how_long_it_thought():
     ui = UI(Console(file=out, width=100), interactive=False)
     ui.reasoning("let me ")
     ui.reasoning("see")
-    assert ui.activity.what == "thinking" and ui.activity.tokens == 2 and ui.activity.snippet == "let me see"
+    assert ui.activity.what == "thinking" and ui.activity.tokens == 2
     ui.text("Answer.")
     assert ui.activity.what == "writing" and ui.activity.tokens == 1
     ui.turn_end()
     assert out.getvalue() == "thought for 0s\nAnswer.\n"  # the reasoning itself stays hidden
 
 
-def test_subagents_share_the_status_line():
-    ui = UI(Console(file=io.StringIO(), width=100), interactive=False)
-    child = ui.child()
-    child.tool_call("grep_files", "TODO")
-    assert ui.activity.what == "subagent: grep_files TODO"
-    child.tool_progress("bash")
-    assert ui.activity.what == "subagent: writing a bash call"
-    ui.progress(5, 10)
-    assert ui.activity.what == "reading the prompt" and (ui.activity.done, ui.activity.total) == (5, 10)
-    assert time.time() - ui.activity.since < 5
+
+def test_shown_reasoning_is_printed_in_whole_grey_lines():
+    """Reasoning must stay in the scrollback, not in the live preview that
+    scrolls past: complete wrapped lines must reach the terminal while the
+    model is still thinking, which is the default since /think hides it."""
+    import re
+    sink = Sink()
+    w = LineWriter(sink)  # sink.out collects the finished lines; tail holds the live one
+    ui = UI(Console(file=w, width=60, force_terminal=True), show_thinking=True, interactive=False)
+    ui.reasoning("Some reasoning ")
+    assert sink.out == ["\x1b[2;3mthinking:\x1b[0m\n"]  # the header line closes at once
+    ui.reasoning("that keeps going well past the width of this console, so that it has to be "
+                 "wrapped into several lines, and the last of them may still be growing.")
+    plain = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in sink.out]
+    assert all(len(line.rstrip("\n")) <= 60 for line in plain)
+    assert plain[1].startswith("Some reasoning that")
+    assert "\x1b[2m" in "".join(sink.out)  # grey
+    assert w.tail == ""                    # nothing unfinished sits in the live preview
+    ui.turn_end()
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", "".join(sink.out))
+    assert plain.endswith("growing.\n")    # the tail line closes with the block
+
+
+def test_reasoning_collapses_runs_of_blank_lines():
+    import re
+    out = io.StringIO()
+    ui = UI(Console(file=out, width=80), show_thinking=True, interactive=False)
+    ui.reasoning("one\n\n\n\ntwo")
+    ui.turn_end()
+    assert re.sub(r"\x1b\[[0-9;]*m", "", out.getvalue()) == "thinking:\none\n\ntwo\n"

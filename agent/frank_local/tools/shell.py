@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import codecs
 import os
+import select
 import signal
 import subprocess
-from typing import Any
+import time
+from typing import Any, Callable
 
 from .base import Tool, ToolContext, ToolResult, truncate_middle
 
 CWD_MARK = "\x1e__FRANK_CWD__="
+TRAIL = 512  # bytes held back from the live view: printf puts the cwd marker at the very end
 
 
 def _stop(proc: subprocess.Popen) -> bytes:
@@ -37,6 +41,73 @@ def _stop(proc: subprocess.Popen) -> bytes:
     except subprocess.TimeoutExpired:
         pass
     return out
+
+
+def _strip_marker(text: str) -> str:
+    """Drop the cwd marker printf adds at the end, as the result path does."""
+    if CWD_MARK in text:
+        text = text.rpartition(CWD_MARK)[0]
+        if text.endswith("\n"):
+            text = text[:-1]
+    return text
+
+
+def _stream(proc: subprocess.Popen, on_chunk: Callable[[str], None] | None, timeout: int) -> tuple[bytes, bool]:
+    """Read what the command prints as it prints it, until it ends or runs out of time.
+
+    Output goes to on_chunk as it arrives, except a TRAIL-byte tail that could still
+    be followed by the cwd marker: that is released once the command goes quiet or
+    ends, marker stripped. Returns the whole output, marker included, and whether
+    time ran out.
+    """
+    dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    acc: list[bytes] = []
+    pending = b""
+    fd = proc.stdout.fileno()
+    deadline = time.monotonic() + timeout
+    last_data = time.monotonic()
+
+    def flush(rest: bool = False) -> None:
+        """Send pending output; hold back from the marker's first byte onward."""
+        nonlocal pending
+        if not on_chunk or not pending:
+            return
+        cut = pending.find(b"\x1e")  # printf's cwd marker starts with this one byte
+        if cut == 0 and not rest:
+            return
+        show = pending if cut < 0 else pending[:cut]
+        if cut >= 0:
+            pending = pending[cut:]
+            if not rest:
+                return
+        else:
+            pending = b""
+        text = _strip_marker(dec.decode(show))
+        if text:
+            on_chunk(text)
+
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return b"".join(acc), True
+        if not select.select([fd], [], [], min(left, 0.5))[0]:
+            if time.monotonic() - last_data > 1.0:
+                flush()  # quiet but alive: show what has come in so far
+            continue
+        data = os.read(fd, 65536)
+        if not data:
+            break
+        acc.append(data)
+        pending += data
+        last_data = time.monotonic()
+        if on_chunk and len(pending) > TRAIL:
+            flush_bytes, pending = pending[:-TRAIL], pending[-TRAIL:]
+            text = _strip_marker(dec.decode(flush_bytes))
+            if text:
+                on_chunk(text)
+    flush(rest=True)
+    dec.decode(b"", True)
+    return b"".join(acc), False
 
 
 class Bash(Tool):
@@ -79,11 +150,20 @@ class Bash(Tool):
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        # Show the output as it arrives. The UI is asked only if it streams (the chat page does);
+        # the result then says not to repeat what the viewer already watched.
+        ui = getattr(ctx.agent, "ui", None)
+        on_chunk = None
+        if ui is not None and hasattr(ui, "tool_chunk"):
+            def on_chunk(text: str, _ui=ui) -> None:
+                _ui.tool_chunk(self.name, text)
         try:
-            raw = proc.communicate(timeout=timeout)[0] or b""
-        except subprocess.TimeoutExpired:
-            partial = _stop(proc).decode("utf-8", "replace")
-            return ToolResult(f"command timed out after {timeout}s\n{partial}", is_error=True)
+            raw, timed_out = _stream(proc, on_chunk, timeout)
+            if timed_out:
+                rest = _stop(proc).decode("utf-8", "replace")
+                out = (raw.decode("utf-8", "replace") + rest).strip()
+                return ToolResult(f"command timed out after {timeout}s\n{out}".strip(), is_error=True)
+            rc = proc.wait()
         except BaseException:  # Ctrl-C in the terminal, Stop on the chat page
             _stop(proc)
             raise
@@ -97,6 +177,7 @@ class Bash(Tool):
             out = out[:-1] if out.endswith("\n") else out  # the newline printf added
         out = out.rstrip("\n")
         out = truncate_middle(out, ctx.agent.tool_output_limit)
-        if proc.returncode != 0:
-            return ToolResult(f"{out}\n[exit code {proc.returncode}]".strip(), is_error=True)
-        return ToolResult(out if out.strip() else "(no output)")
+        display = "" if on_chunk and out.strip() else None  # streamed output needs no repeat
+        if rc != 0:
+            return ToolResult(f"{out}\n[exit code {rc}]".strip(), is_error=True, display=display)
+        return ToolResult(out if out.strip() else "(no output)", display=display)

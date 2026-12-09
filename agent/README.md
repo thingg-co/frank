@@ -3,8 +3,7 @@
 The agent, in the terminal or the browser. It talks to any OpenAI-compatible
 chat endpoint that supports tool calling (llama.cpp, vLLM, Ollama) and gives
 the model the tools a coding agent needs: a shell with a persistent working
-directory, file read, write and edit, glob and grep, web fetch, a task list and
-read-only subagents.
+directory, file read, write and edit, glob and grep, web fetch and a task list.
 
 From a checkout:
 
@@ -40,8 +39,9 @@ the agent drops it for that model and carries on with the model's default. A
 model without a reasoning mode gets a section in the system prompt that asks
 for a `<think>` block at the start of every response, with instructions that
 get more demanding at each level, and the client lifts the block out of the
-stream. Either way the thinking is hidden unless you pass `--think`, it comes
-before tool calls, and it stays in the history the model sees. `thinking` in
+stream. Either way the reasoning prints in grey as it streams, unless you
+pass `--no-think`, it comes before tool calls, and it stays in the history the
+model sees. `thinking` in
 the config forces one kind when the guess from the model name is wrong, and
 `--doctor` checks that thinking and a tool call arrive in the same response.
 
@@ -63,9 +63,11 @@ scrollback, search and copying work as they always do, and quitting leaves it
 there. Only finished lines are printed; the line being written shows under the
 conversation until it is done. Below that a status line says what is going on:
 waiting for the model, the server reading the prompt (how far, how much was
-cached, how long is left), thinking (for how long, how many tokens, and the
-latest bit of the reasoning), writing, or the tool that is running. Thinking
-leaves a "thought for 40s" line behind; `--think` or `/think` shows all of it.
+cached, how long is left), thinking (for how long, how many tokens), writing,
+or the tool that is running. The reasoning itself streams into the scrollback
+in grey, a finished line at a time, so it stays readable and searchable after
+the turn; `/think`, or `--no-think` at startup, hides it and leaves a "thought
+for 40s" line behind instead.
 
 ![frank at work: a failed test above, the status line showing the model thinking](../docs/frank-status.png)
 
@@ -101,7 +103,7 @@ Prompts live in `frank_local/prompts/`: `system.md` (the agent's standing
 orders, with `{placeholders}` for the environment), `user.md` (the
 user's standing instructions; put your own in `user.local.md`, which replaces
 it and is ignored by git), `thinking.md` (the `<think>` protocol and one section
-per effort level), `subagent.md`, `compact.md` and `tools.md` (one section
+per effort level), `compact.md` and `tools.md` (one section
 per tool, parsed into the tool descriptions the model sees). Edit them freely;
 nothing else needs to change.
 
