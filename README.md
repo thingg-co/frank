@@ -75,14 +75,15 @@ has it:
 | 9 | Qwen3.5-122B-A10B (122B, 10B active, NVFP4, 84 GB) | 500k, vLLM, stretched from 256k, 16-bit cache | 253k | 93k 3/3, 253k 3/3, 492k 2/3 | yes | 14 tok/s | 1,042 tok/s |
 | 10 | Qwen3.8-Flash-Next (125B, 6B active, NVFP4, 133 GB) | 524k, stretched from 256k, FP8 cache; past 256k it returns the neighbouring record | 253k | 93k 3/3, 253k 3/3, 411k 2/3, 505k 2/3, 516k 2/3 | yes | 44 tok/s | 2,650 tok/s |
 | 11 | Seed-OSS-36B (dense 36B, 8-bit GGUF, 38 GB) | 490k, llama.cpp, 8-bit cache | 253k | 93k 3/3, 253k 3/3, 457k 0/3 | yes | 6 tok/s | 114 tok/s |
-| 12 | DeepSeek V4 Flash, 2-bit with DSpark (284B, 13B active, 2-bit GGUF and an 8-bit draft, 108 GB) | 131k, llama.cpp, 16-bit cache, reasoning effort max | 55k | 55k 3/3 | yes | 44 tok/s | 326 tok/s |
-| 13 | Laguna S 2.1 (118B, 8B active, NVFP4, 100 GB) | 500k, trained to 1M, 500k fits here, FP8 cache; thinks on some requests only | none | 93k 2/3, 253k 2/3, 411k 1/3 | tool loop only | 12 tok/s | 1,520 tok/s |
-| 14 | Nemotron 3 Super (120B, 12B active, NVFP4, 80 GB) | 1M, native window, FP8 cache | none | 93k 2/3, 235k 1/3, 489k 1/3 | yes | 16 tok/s | 1,045 tok/s |
-| 15 | Nemotron 3.5 Lightning (30B, 3B active, NVFP4, 22 GB) | 1.05M, vLLM, 16-bit cache | none | 89k 2/3, 253k 1/3, 521k 1/3, 760k 1/3, 991k 1/3 | yes | 124 tok/s | 2,411 tok/s |
-| 16 | Nemotron-Labs-3 Puzzle 75B (75B, 9B active, NVFP4, 54 GB) | 1M, vLLM, 16-bit cache | none | 89k 2/3, 253k 1/3, 521k 1/3, 760k 0/3, 950k 0/3 | yes | 20 tok/s | 1,565 tok/s |
-| 17 | Nemotron-Cascade-2 30B-A3B (30B, 3B active, 8-bit GGUF, 34 GB) | 1.05M, llama.cpp, 16-bit cache | none | 89k 2/3, 253k 0/3, 521k 0/3, 760k 0/3, 991k 0/3 | yes | 58 tok/s | 1,821 tok/s |
-| 18 | Kimi Linear 48B-A3B (48B, 3B active, 8-bit GGUF, 52 GB) | 1.05M, llama.cpp, 16-bit cache | none | 61k 0/3, 256k 2/3, 502k 0/3, 751k 0/3, 986k 0/3 | tool loop only | 58 tok/s | 1,112 tok/s |
-| 19 | MiMo-V2.6-Flash, REAP 50% (half the experts kept, FP4 experts, 92 GB) | 1M, llama.cpp, 8-bit cache | none | 89k 0/3, 254k 0/3, 521k 0/3, 760k 0/3, 954k 0/3 | no | 14 tok/s | 590 tok/s |
+| 12 | Qwen3.6-35B-A3B abliterated (router) (35B MoE, 3B active, Q4_K_M, 20 GB, uncensored) | 262k, llama.cpp, 16-bit cache, reasoning on, native 256k | 224k | 93k 3/3, 224k 3/3 | yes | 80 tok/s | 2,060 tok/s |
+| 13 | DeepSeek V4 Flash, 2-bit with DSpark (284B, 13B active, 2-bit GGUF and an 8-bit draft, 108 GB) | 131k, llama.cpp, 16-bit cache, reasoning effort max | 55k | 55k 3/3 | yes | 44 tok/s | 326 tok/s |
+| 14 | Laguna S 2.1 (118B, 8B active, NVFP4, 100 GB) | 500k, trained to 1M, 500k fits here, FP8 cache; thinks on some requests only | none | 93k 2/3, 253k 2/3, 411k 1/3 | tool loop only | 12 tok/s | 1,520 tok/s |
+| 15 | Nemotron 3 Super (120B, 12B active, NVFP4, 80 GB) | 1M, native window, FP8 cache | none | 93k 2/3, 235k 1/3, 489k 1/3 | yes | 16 tok/s | 1,045 tok/s |
+| 16 | Nemotron 3.5 Lightning (30B, 3B active, NVFP4, 22 GB) | 1.05M, vLLM, 16-bit cache | none | 89k 2/3, 253k 1/3, 521k 1/3, 760k 1/3, 991k 1/3 | yes | 124 tok/s | 2,411 tok/s |
+| 17 | Nemotron-Labs-3 Puzzle 75B (75B, 9B active, NVFP4, 54 GB) | 1M, vLLM, 16-bit cache | none | 89k 2/3, 253k 1/3, 521k 1/3, 760k 0/3, 950k 0/3 | yes | 20 tok/s | 1,565 tok/s |
+| 18 | Nemotron-Cascade-2 30B-A3B (30B, 3B active, 8-bit GGUF, 34 GB) | 1.05M, llama.cpp, 16-bit cache | none | 89k 2/3, 253k 0/3, 521k 0/3, 760k 0/3, 991k 0/3 | yes | 58 tok/s | 1,821 tok/s |
+| 19 | Kimi Linear 48B-A3B (48B, 3B active, 8-bit GGUF, 52 GB) | 1.05M, llama.cpp, 16-bit cache | none | 61k 0/3, 256k 2/3, 502k 0/3, 751k 0/3, 986k 0/3 | tool loop only | 58 tok/s | 1,112 tok/s |
+| 20 | MiMo-V2.6-Flash, REAP 50% (half the experts kept, FP4 experts, 92 GB) | 1M, llama.cpp, 8-bit cache | none | 89k 0/3, 254k 0/3, 521k 0/3, 760k 0/3, 954k 0/3 | no | 14 tok/s | 590 tok/s |
 <!-- results:end -->
 
 How they fail matters as much as where. The Nemotron models return a code
@@ -258,8 +259,11 @@ llama.cpp profiles in `config/models/`:
 | `clef`, `clef-flash` | Cloudflare's decision models: typed answers at `/v1/systemone`, no text | passages up to 64k |
 | `gpt-oss-120b`, `gpt-oss-20b` | OpenAI's open models | 128k |
 
-ComfyUI profiles in `config/comfy/` serve image and video generation on
-`COMFY_PORT` (8188). Switching to one stops the chat model and starts
+ComfyUI profiles in `config/comfy/` serve image, video and 3D generation on
+`COMFY_PORT` (8188). `frank image PROMPT`, `frank video PROMPT` and
+`frank 3d --input PATH` switch to the matching downloaded profile, generate,
+and switch back to the chat model that was serving before; while they run the
+session waits for the result. Switching to one stops the chat model and starts
 ComfyUI; switching back loads the chat model. A profile lists the files to
 pull as `comfy-subdir|hf-repo|pattern` in `COMFY_FILES`, one per model file,
 and the weights land under `models/comfy/<key>/` in ComfyUI's layout
@@ -269,6 +273,9 @@ and the weights land under `models/comfy/<key>/` in ComfyUI's layout
 |---|---|---|
 | `qwen-image-2512` | Qwen-Image-2512, ~20B DiT at FP8, Apache-2.0. Images, edits, transparent layers, clean CJK text | transformer, text encoder, VAE, about 30 GB |
 | `wan-2.2-t2v` | Wan 2.2 T2V 14B at FP8, Apache-2.0. Text-to-video at 720p, the high/low noise pair | two transformers, text encoder, VAE, about 37 GB |
+| `hunyuan3d-2.1` | Hunyuan3D 2.1, image-to-3D | checkpoint, about 7 GB |
+| `trellis2` | TRELLIS.2, MIT, image-to-3D with PBR textures | diffusion model, DINOv3, shape and texture VAE, BiRefNet, about 9 GB |
+| `pixal3d` | Pixal3D, MIT, image-to-3D with PBR textures | diffusion model, DINOv3+NAF, shape and texture VAE, MoGe, BiRefNet, about 10 GB |
 
 FLUX.2 dev is the higher-rated image model but its weights are gated on
 Hugging Face; with `HF_TOKEN` set in `config/spark.env` it is one profile
@@ -333,18 +340,19 @@ Three backends, one at a time on PORT, one unit each:
   than the machine run here at all, at 2 to 3 bits per weight. It reads each
   model's own chat template, so tool calls need no parser setting.
 - ComfyUI at a pinned tag under `third_party/` (`frank serve comfy`,
-  profiles in `config/comfy/`). Image and video generation on :8188, with
-  Qwen-Image-2512 and Wan 2.2 installed. Switching to it stops the chat
-  model; ComfyUI's own browser UI is the interface.
+  profiles in `config/comfy/`). Image, video and 3D generation on :8188, with
+  Qwen-Image-2512, Wan 2.2, Hunyuan3D 2.1, TRELLIS.2 and Pixal3D installed.
+  Switching to it stops the chat model; ComfyUI's own browser UI is the
+  interface.
 
 ## Layout
 
     config/spark.env.example   hostname, backend, model, ports, API key (copy to spark.env)
     config/vllm/*.env          vLLM profiles: HF repo, window, parsers, memory share
     config/models/*.env        llama.cpp profiles: GGUF repo, context, KV type
-    config/comfy/*.env         ComfyUI profiles: image or video model files, memory share
+    config/comfy/*.env         ComfyUI profiles: image, video or 3D model files, memory share
     agent/frank_local/server.py    the control plane: profiles, units, switching, pulls, serve
-    agent/frank_local/commands.py  `frank start|stop|switch|status|list|pull|logs|install|serve`
+    agent/frank_local/commands.py  `frank start|stop|switch|status|list|pull|image|video|3d|logs|install|serve`
     agent/frank_local/control.py   the control API the chat page serves at /control
     spark/bootstrap.sh         one-shot setup on the Spark; idempotent; no sudo
     spark/build-llama.sh       llama.cpp with CUDA for sm_121, into llama.cpp/
@@ -454,6 +462,9 @@ The control plane is `frank` itself, in a terminal on the Spark:
     frank status               # memory, GPU, units, endpoints
     frank list                 # every profile, with whether the weights are on disk
     frank pull KEY             # download a profile's weights
+    frank image PROMPT ...     # generate an image, then switch back to the chat model
+    frank video PROMPT ...     # generate a video, then switch back to the chat model
+    frank 3d --input PATH ...  # generate a 3D model, then switch back to the chat model
     frank logs [unit]          # follow the model server's log
     frank install              # write the systemd units and link frank into ~/.local/bin
 

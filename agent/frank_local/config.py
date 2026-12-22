@@ -52,7 +52,7 @@ class Settings:
     permission_mode: str = "ask"         # ask | auto | readonly
     allowed_commands: list[str] = field(default_factory=list)  # extra bash prefixes that never prompt
     max_tool_output_chars: int = 0        # 0: scale with the context window, about a tenth of it
-    max_iterations: int = 100            # tool-call rounds per user turn
+    max_iterations: int = 0             # tool-call rounds per user turn; 0: no limit
     bash_timeout: int = 120
     web_host: str = ""                   # frank --web listens here; empty: WEB_HOST in config/spark.env, else 127.0.0.1
     web_port: int = 8089                 # or WEB_PORT in config/spark.env
@@ -60,6 +60,9 @@ class Settings:
     name: str = "Frank"                  # how the agent refers to itself in the system prompt
     system_prompt_extra: str = ""        # appended to the system prompt (project rules, style)
     extra_body: dict[str, Any] = field(default_factory=dict)  # merged into every request
+    # MCP servers to register as tools: name -> {command, args, env, timeout, startup_timeout}.
+    # Each server is spawned at agent start and its tools arrive under "<name>__<tool>".
+    mcp_servers: dict[str, Any] = field(default_factory=dict)
     home: Path = field(default_factory=default_home)
 
     @property

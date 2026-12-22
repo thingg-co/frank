@@ -1,5 +1,13 @@
 # local secrets / per-machine settings
 config/spark.env
+# Profiles in git are examples: one per family (deepseek, qwen, glm) plus the
+# vLLM one. Each box keeps its own set untracked.
+config/models/*.env
+config/vllm/*.env
+!config/models/deepseek-v4-flash.env
+!config/models/qwen3.8-flash-next-abliterated.env
+!config/models/glm-5.3-flash.env
+!config/vllm/qwen3.8-27b-fp8.env
 # big things that live on the Spark, inside this same tree
 /models/
 /llama.cpp/

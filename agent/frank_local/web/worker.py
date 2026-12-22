@@ -15,10 +15,11 @@ import json
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
-from .. import thinking
+from .. import server, thinking
 from ..cli import handle_command
 from ..client import Client, ContextOverflow
 from ..config import Settings, load_settings
@@ -185,7 +186,20 @@ class Worker:
         """Start the agent on first use, and keep up with the server: the model it serves can
         change between turns (a profile switch on the control page, a bake-off)."""
         client = self.agent.client if self.agent else Client(self.settings)
+        client.on_wait = self.ui.info
         info = client.probe()
+        busy = server.generating() or server.switching()
+        if (info.get("error") or not info.get("models")) and busy:
+            # the box is loading another profile or generating under us: wait
+            started = time.time()
+            what = f"the chat model is off while {server.generating()['profile']} generates" if server.generating() else "the model server is switching models"
+            self.ui.info(f"{what}; waiting for it to come back")
+            while time.time() - started < 900:
+                time.sleep(5)
+                info = client.probe()
+                if not info.get("error") and info.get("models"):
+                    self.ui.info(f"the server is back after {int(time.time() - started)} s")
+                    break
         if info.get("error"):
             raise Unreachable(f"cannot reach the model server at {client.base_url}: {info['error']}")
         models = info.get("models") or []

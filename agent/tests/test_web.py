@@ -52,6 +52,8 @@ def model():
 def web(model, tmp_path):
     server = model
     Handler.requests = []
+    Handler.served = ["mock-model"]     # the e2e tests leave a switched model behind
+    Handler.served_changes = []
     project = tmp_path / "project"
     project.mkdir()
     home = tmp_path / "home"

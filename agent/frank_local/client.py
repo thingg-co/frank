@@ -116,6 +116,7 @@ class Client:
         self.api_key = api_key or settings.api_key or "local"
         self.model = model or settings.model
         self._no_effort: set[str] = set()  # models whose server refused the reasoning_effort we sent
+        self.on_wait = None                # set to a status line sink: called while _await_returned waits
         self._oa = OpenAI(base_url=self.base_url, api_key=self.api_key, timeout=httpx.Timeout(float(settings.request_timeout), connect=10.0), max_retries=0)
 
     @property
@@ -157,16 +158,35 @@ class Client:
             self.model = info["models"][0]
         return info
 
+    def follow(self) -> dict[str, Any]:
+        """Probe the server again and take over the model it serves now when it
+        switched under us (frank switch in another shell, the control page, a
+        bake-off). The name decides the thinking effort and sits in the system
+        prompt, so a stale one breaks the very next request. Returns the probe
+        info, with adopted naming the model taken over, if any."""
+        info = self.probe()
+        info["adopted"] = None
+        served = [m for m in info.get("models") or [] if m]
+        if not self.settings.model and served and self.model not in served:
+            self.model = served[0]
+            info["adopted"] = self.model
+        return info
+
     # ---- requests --------------------------------------------------------
+    def _place_effort(self, body: dict[str, Any], effort: str) -> None:
+        """Where the effort goes in extra_body, by backend: llama.cpp renders the
+        chat template itself, so template variables go in as kwargs; the rest take
+        the parameter directly."""
+        if self.settings.backend == "llama.cpp":
+            body.setdefault("chat_template_kwargs", {}).setdefault("reasoning_effort", effort)
+        else:
+            body.setdefault("reasoning_effort", effort)
+
     def _extra_body(self) -> dict[str, Any]:
         body: dict[str, Any] = json.loads(json.dumps(self.settings.extra_body))
         effort = None if self.model in self._no_effort else thinking.server_effort(self.settings, self.model)
         if effort:
-            if self.settings.backend == "llama.cpp":
-                kw = body.setdefault("chat_template_kwargs", {})
-                kw.setdefault("reasoning_effort", effort)
-            else:
-                body.setdefault("reasoning_effort", effort)
+            self._place_effort(body, effort)
         if thinking.mode(self.settings, self.model) == "off":  # hybrid models (Qwen3, GLM) honour this
             body.setdefault("chat_template_kwargs", {}).setdefault("enable_thinking", False)
         return body
@@ -184,25 +204,64 @@ class Client:
             kw["temperature"] = self.settings.temperature
         return kw
 
+    def _await_returned(self, limit: int = 900, grace: int = 15) -> bool:
+        """Wait out a model switch rather than losing the turn. A dead endpoint
+        is only worth waiting minutes for if the box is actually switching
+        profiles; a server that is simply down fails fast after a short grace."""
+        started = time.time()
+        # lazy import: frank_local.server pulls in systemd plumbing we only need here
+        from . import server as _server
+        if not (_server.generating() or _server.switching()):
+            limit = grace
+        if self.on_wait:
+            self.on_wait("the model server stopped answering; waiting in case it is switching models (several minutes)"
+                         if limit > grace else "the model server is not answering; retrying")
+        while time.time() - started < limit:
+            time.sleep(5)
+            if self.probe().get("models"):
+                if self.on_wait:
+                    self.on_wait(f"the server is back after {int(time.time() - started)} s")
+                return True
+        return False
+
     def _call(self, fn, *args, **kwargs):
         delay = 2.0
         for attempt in range(6):
             try:
                 return fn(*args, **kwargs)
             except APIConnectionError:
-                if attempt == 5:
+                if attempt < 5:
+                    time.sleep(delay)
+                    delay = min(delay * 2, 20)
+                    continue
+                # 70 s of retries is shorter than a model switch. The box switching
+                # profiles is the usual reason the server stops answering mid-session,
+                # and losing the turn to that is exactly what the wait is for.
+                if not self._await_returned():
                     raise
-                time.sleep(delay)
-                delay = min(delay * 2, 20)
+                return fn(*args, **kwargs)
             except APIStatusError as e:
                 msg = str(e).lower()
-                if e.status_code == 400 and "reasoning" in msg and "effort" in msg and self.model not in self._no_effort:
-                    # Levels differ by model family and this one does not take ours: go on with its default.
-                    self._no_effort.add(self.model)
-                    extra = kwargs.get("extra_body") or {}
-                    extra.pop("reasoning_effort", None)
-                    (extra.get("chat_template_kwargs") or {}).pop("reasoning_effort", None)
-                    continue
+                if e.status_code in (400, 500) and "reasoning" in msg and "effort" in msg:
+                    # Levels differ by model family, and llama.cpp answers a chat template
+                    # error with a 500. First pick up a model the server may have switched
+                    # to under us: the one it serves now may well take our level after all.
+                    if self.follow()["adopted"] is not None:
+                        kwargs["model"] = self.model
+                        extra = kwargs.get("extra_body") or {}
+                        extra.pop("reasoning_effort", None)
+                        (extra.get("chat_template_kwargs") or {}).pop("reasoning_effort", None)
+                        effort = thinking.server_effort(self.settings, self.model)
+                        if effort:
+                            self._place_effort(extra, effort)
+                        continue
+                    if self.model not in self._no_effort:
+                        # This one does not take our level at all: go on with its default.
+                        self._no_effort.add(self.model)
+                        extra = kwargs.get("extra_body") or {}
+                        extra.pop("reasoning_effort", None)
+                        (extra.get("chat_template_kwargs") or {}).pop("reasoning_effort", None)
+                        continue
                 if e.status_code == 400 and any(k in msg for k in ("context", "exceed", "too many tokens", "n_ctx", "too long", "maximum")):
                     raise ContextOverflow(str(e)) from e
                 if e.status_code == 503 and attempt < 5:  # model still loading

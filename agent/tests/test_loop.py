@@ -33,7 +33,12 @@ class FakeClient:
         return "SUMMARY OF EVERYTHING"
 
     def probe(self):
-        return {"models": ["fake"], "context": 1000}
+        # context matches the window make_agent constructs with: the CLI derives one
+        # from the other, so a fake that disagrees would compact on the first turn
+        return {"models": ["fake"], "context": 100_000}
+
+    def follow(self):
+        return {**self.probe(), "adopted": None}
 
 
 def make_agent(tmp_path, client, ui, **kw):

@@ -8,6 +8,7 @@ itself (`ssh omega.local frank status` from elsewhere).
 
 from __future__ import annotations
 
+import argparse
 import os
 import shlex
 import subprocess
@@ -15,9 +16,11 @@ import sys
 import time
 from pathlib import Path
 
-from . import server
+import httpx
 
-CONTROL_CMDS = ("start", "stop", "restart", "switch", "status", "list", "pull", "logs", "install", "serve")
+from . import comfy, server
+
+CONTROL_CMDS = ("start", "stop", "restart", "switch", "status", "list", "pull", "image", "video", "3d", "logs", "install", "serve")
 _PAGES = {"c": "chat", "chat": "chat"}
 
 
@@ -31,18 +34,26 @@ def _unit_of_current() -> str | None:
 
 
 def cmd_list() -> int:
+    """Installed models only. A profile whose weights are not on disk is not a
+    choice you can make; frank pull adds it to the list."""
     cfg = _config()
     profs = server.profiles(cfg)
     cur = server.current(cfg)
     if not profs:
         print("no profiles under config/models, config/vllm or config/comfy")
         return 0
-    print(f"{'':<2} {'backend':<6} {'key':<32} {'kind':<6} {'weights':<9} title")
-    for p in profs:
+    have = [p for p in profs if p["downloaded"]]
+    missing = len(profs) - len(have)
+    if not have:
+        print("no profile has its weights on disk; frank pull KEY downloads them")
+        return 0
+    print(f"{'':<2} {'backend':<6} {'key':<32} {'kind':<6} title")
+    for p in have:
         mark = "→" if cur and cur["key"] == p["key"] and cur["backend"] == p["backend"] else " "
-        state = "yes" if p["downloaded"] else "no"
-        print(f"{mark}  {p['backend']:<6} {p['key']:<32} {p['kind']:<6} {state:<9} {p['title']}{' — ' + p['detail'] if p.get('detail') else ''}")
-    print("\nfrank switch KEY  switches (stopping whatever serves now); frank pull KEY downloads weights")
+        print(f"{mark}  {p['backend']:<6} {p['key']:<32} {p['kind']:<6} {p['title']}{' — ' + p['detail'] if p.get('detail') else ''}")
+    if missing:
+        print(f"\n{missing} profile{'' if missing == 1 else 's'} under config/ still need weights: frank pull KEY")
+    print("frank switch KEY  switches (stopping whatever serves now)")
     return 0
 
 
@@ -109,6 +120,81 @@ def cmd_pull(args: list[str]) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     return 0
+
+
+def _cmd_generate(kind: str, args: list[str]) -> int:
+    """Switch to a comfy profile, generate, and put back whatever served before.
+    A failed switch reverts inside server.switch; a failed generation still
+    switches back here, so the session always gets its chat model again."""
+    ap = argparse.ArgumentParser(prog=f"frank {kind}", description=f"generate a {kind}, then switch back to the chat model")
+    ap.add_argument("prompt", nargs="*" if kind == "3d" else "+", help="what to generate")
+    ap.add_argument("--profile", help=f"the comfy {kind} profile to use (default: the downloaded one)")
+    ap.add_argument("--out", help="file to write (default: ./<kind>-<seed>.<ext>)")
+    ap.add_argument("--width", type=int)
+    ap.add_argument("--height", type=int)
+    ap.add_argument("--frames", type=int, help="video: frame count, 4n+1 (default 81)")
+    ap.add_argument("--fps", type=int, help="video: frames per second (default 16)")
+    ap.add_argument("--steps", type=int)
+    ap.add_argument("--cfg", type=float, dest="cfg_scale")
+    ap.add_argument("--shift", type=float)
+    ap.add_argument("--seed", type=int)
+    ap.add_argument("--negative", default="", help="what to avoid")
+    ap.add_argument("-i", "--input", help="3d: input image for image-to-3D")
+    a = ap.parse_args(args)
+    if kind == "3d" and not a.input:
+        print("error: frank 3d needs an input image: --input PATH", file=sys.stderr)
+        return 2
+
+    cfg = server.config()
+    profs = [p for p in server.profiles(cfg) if p["backend"] == "comfy" and p["kind"] == kind]
+    prof = next((p for p in profs if p["key"] == a.profile), None) if a.profile else next((p for p in profs if p["downloaded"]), None)
+    if prof is None:
+        print(f"unknown {kind} profile {a.profile!r}; frank list shows them" if a.profile else
+              f"no {kind} profile is downloaded yet; frank list shows them and frank pull fetches one", file=sys.stderr)
+        return 2
+    if not prof["downloaded"]:
+        print(f"{prof['key']} is not downloaded yet; run: frank pull {prof['key']}", file=sys.stderr)
+        return 2
+
+    prompt, prev = " ".join(a.prompt), server.current(cfg)
+    paths, code, switched_in = [], 0, False
+    server.begin_generating(prof["key"], prev["key"] if prev and prev["backend"] != "comfy" else None, cfg)
+    try:
+        server.switch(prof["key"], cfg=cfg)
+        switched_in = True
+        print(f"switched to {prof['backend']}/{prof['key']} on :{server.port_for(prof, cfg)}", flush=True)
+        paths = comfy.generate(prof, prompt, cfg=cfg, width=a.width, height=a.height, frames=a.frames, fps=a.fps,
+                               steps=a.steps, cfg_scale=a.cfg_scale, shift=a.shift, negative=a.negative,
+                               seed=a.seed, input_image=Path(a.input) if a.input else None,
+                               out=Path(a.out) if a.out else None)
+    except (RuntimeError, OSError, httpx.HTTPError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        code = 1
+    for p in paths:
+        print(p)
+    if switched_in and prev and prev["backend"] != "comfy":
+        print(f"switching back to {prev['backend']}/{prev['key']}", flush=True)
+        try:
+            back = server.switch(prev["key"], cfg=cfg)
+        except RuntimeError as e:
+            print(f"error: the {kind} finished but the switch back failed: {e}", file=sys.stderr)
+            server.end_generating(cfg)
+            return 1
+        print(f"{back['backend']}/{back['key']} is serving again on :{server.port_for(back, cfg)}")
+    server.end_generating(cfg)
+    return code
+
+
+def cmd_image(args: list[str]) -> int:
+    return _cmd_generate("image", args)
+
+
+def cmd_video(args: list[str]) -> int:
+    return _cmd_generate("video", args)
+
+
+def cmd_3d(args: list[str]) -> int:
+    return _cmd_generate("3d", args)
 
 
 def cmd_logs(args: list[str]) -> int:
@@ -209,6 +295,12 @@ def run(argv: list[str]) -> int:
         return cmd_list()
     if cmd == "pull":
         return cmd_pull(args)
+    if cmd == "image":
+        return cmd_image(args)
+    if cmd == "video":
+        return cmd_video(args)
+    if cmd == "3d":
+        return cmd_3d(args)
     if cmd == "logs":
         return cmd_logs(args)
     if cmd == "install":

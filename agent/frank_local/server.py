@@ -183,6 +183,48 @@ def unit_state(unit: str) -> str:
         return "unknown"
 
 
+def switching(cfg: dict | None = None) -> bool:
+    """True while the selected profile's unit is starting or stopping. A dead
+    endpoint then means a planned model switch, not an outage: sessions should
+    wait for the server rather than fail the turn."""
+    prof = current(cfg)
+    if prof is None:
+        return False
+    return unit_state(unit_for(prof)) in ("activating", "deactivating", "reloading")
+
+
+# While `frank image` / `frank video` occupies the box, the chat server is
+# stopped on purpose and will return; a live marker says so. A switch alone is
+# not enough to tell: while comfy itself is active, the chat port is simply gone.
+def _gen_marker(cfg: dict) -> Path:
+    return Path(cfg["RUN_DIR"]) / "generating.json"
+
+
+def begin_generating(profile: str, return_to: str | None, cfg: dict | None = None) -> None:
+    cfg = cfg or config()
+    _gen_marker(cfg).parent.mkdir(parents=True, exist_ok=True)
+    _gen_marker(cfg).write_text(json.dumps({"profile": profile, "return_to": return_to, "pid": os.getpid()}))
+
+
+def generating(cfg: dict | None = None) -> dict | None:
+    """The live generation marker: {profile, return_to, pid}, or None."""
+    cfg = cfg or config()
+    try:
+        m = json.loads(_gen_marker(cfg).read_text())
+    except (OSError, ValueError):
+        return None
+    try:
+        os.kill(m.get("pid", -1), 0)
+    except OSError:
+        _gen_marker(cfg).unlink(missing_ok=True)  # the generator died; the marker is stale
+        return None
+    return m
+
+
+def end_generating(cfg: dict | None = None) -> None:
+    _gen_marker(cfg or config()).unlink(missing_ok=True)
+
+
 def unit_log(unit: str, lines: int = 20) -> str:
     """The last lines of a unit's journal, so a failed start says why."""
     try:
@@ -377,7 +419,7 @@ def profiles(cfg: dict | None = None) -> list[dict]:
             "backend": "comfy", "key": f.stem, "served": f"comfy/{f.stem}",
             "repo": p.get("HF_REPO", files[0][1] if files else ""), "comfy_files": files,
             "ctx": None, "long_ctx": None, "native_ctx": None, "runner": False, "own_dir": True,
-            "thinking": "image" if p.get("KIND") == "image" else "video",
+            "thinking": p.get("KIND", "image"),
             "tools": "ComfyUI", "min_free_gb": int(p.get("MIN_FREE_GB") or 0),
             "title": p.get("TITLE", f.stem), "detail": p.get("DETAIL", ""),
             "downloaded": downloaded, "kind": p.get("KIND", "image"),
@@ -615,6 +657,10 @@ def serve_llama(key: str, cfg: dict | None = None) -> int:
         args += ["--api-key", cfg["API_KEY"]]
     if p.get("TEMPLATE_KWARGS"):
         args += ["--chat-template-kwargs", p["TEMPLATE_KWARGS"]]
+    if p.get("PLE"):  # an extra table (e.g. the V4.1 engram) that stays on disk, streamed from NVMe
+        args += ["--ple", str(Path(gguf).parent / p["PLE"])]
+    if p.get("DRAFT"):
+        args += ["-md", str(Path(gguf).parent / p["DRAFT"])]
     args += shlex.split(p.get("EXTRA_ARGS", "") + " " + cfg.get("LLAMA_EXTRA", ""))
     log(f"{key} on :{cfg['PORT']} ({key}, ctx {ctx} x {slots} slot(s), kv {p.get('KV_TYPE', 'f16')})")
     log("llama-server " + " ".join(args))
@@ -811,6 +857,9 @@ def pull(key: str, cfg: dict | None = None) -> None:
         _hf_check(repo, key)
         dest = Path(cfg["MODELS_DIR"]) / (p.get("MODEL_DIR") or key)
         _hf_download(repo, p.get("HF_INCLUDE", "").split(), dest)
+        for extra in p.get("EXTRA_REPOS", "").split():
+            _hf_check(extra, key)
+            _hf_download(extra, p.get("EXTRA_INCLUDE", "").split(), dest)
         log(f"{key} ready: {resolve_gguf(key, cfg)}")
     elif prof["backend"] == "vllm":
         p = read_env(root() / "config" / "vllm" / f"{key}.env")

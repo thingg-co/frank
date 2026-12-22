@@ -52,6 +52,10 @@ class Agent:
         self.ui = ui
         self.cwd = Path(cwd)
         self.registry = registry or build_registry(read_only=settings.permission_mode == "readonly")
+        # MCP servers register their tools in the background; a slow or broken one
+        # leaves the session exactly as it was, minus those tools
+        from . import mcp as _mcp
+        _mcp.start_servers(settings, self.registry, self.ui.info)
         self.permissions = permissions or PermissionManager(settings.permission_mode, ui.ask_permission, settings.allowed_commands)
         self.session = session
         self.context_window = int(context_window or settings.context_window or 32768)
@@ -184,16 +188,35 @@ class Agent:
         self.messages[0] = {"role": "system", "content": new}
         return changed
 
+    def _follow_server(self) -> None:
+        """Pick up a model the server has switched to between turns (frank switch in
+        another shell, the control page, a bake-off): the name decides the thinking
+        effort and sits in the system prompt, the window decides compaction. The web
+        page's worker does this before every turn; the terminal does it here."""
+        info = self.client.follow()
+        new = info.get("adopted")
+        if new:
+            self.refresh_system_prompt()
+            self.ui.info(f"the server now serves {new}")
+        if info.get("context"):
+            window = int(self.settings.context_window or info["context"] or 32768)
+            if window != self.context_window:
+                self.context_window = window
+                self.tool_output_limit = self.settings.max_tool_output_chars or max(30_000, int(window * 0.35))
+
     # ---- main loop ----------------------------------------------------------
     def run_turn(self, user_text: str) -> str:
         with self.hold():
+            self._follow_server()
             self._record({"role": "user", "content": user_text})
             return self._turn_loop()
 
     def _turn_loop(self) -> str:
         final = ""
         overflows = 0
-        for _ in range(self.settings.max_iterations):
+        rounds = 0
+        while not self.settings.max_iterations or rounds < self.settings.max_iterations:
+            rounds += 1
             self.maybe_compact()
             try:
                 turn = self._step()
@@ -217,7 +240,8 @@ class Agent:
             pending = self._drain()  # typed while the tools ran
             if pending is not None:
                 raise TurnInterrupted(*pending)
-        self.ui.warn(f"stopped after {self.settings.max_iterations} tool rounds in one turn")
+        if self.settings.max_iterations:
+            self.ui.warn(f"stopped after {self.settings.max_iterations} tool rounds in one turn")
         return final
 
     def _step(self) -> Turn | None:

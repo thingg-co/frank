@@ -1,5 +1,5 @@
 {
- "updated": "2026-10-15",
+ "updated": "2026-12-11",
  "machine": "DGX Spark, 121.7 GiB unified memory",
  "test": "Numbered records with random six-digit codes fill the prompt. Three codes are asked for, near the start, the middle and the end, and must come back through a tool call.",
  "models": [
@@ -561,6 +561,40 @@
     }
    ],
    "date": "2026-10-15"
+  },
+  {
+   "label": "qwen3.6-35b-a3b-abliterated",
+   "title": "Qwen3.6-35B-A3B abliterated (router)",
+   "detail": "35B MoE, 3B active, Q4_K_M, 20 GB, uncensored",
+   "note": "llama.cpp, 16-bit cache, reasoning on, native 256k",
+   "model": "qwen3.6-35b-a3b-abliterated",
+   "window": 262144,
+   "decode_tps": 80.4,
+   "prefill_tps": 2060,
+   "thinking": true,
+   "tool_call": true,
+   "tool_loop": true,
+   "recall": [
+    {
+     "tokens": 92710,
+     "right": 3,
+     "of": 3,
+     "tool_call": true,
+     "seconds": 45,
+     "finish": "tool_calls",
+     "written": 393
+    },
+    {
+     "tokens": 223579,
+     "right": 3,
+     "of": 3,
+     "tool_call": true,
+     "seconds": 170,
+     "finish": "tool_calls",
+     "written": 437
+    }
+   ],
+   "date": "2026-12-09"
   },
   {
    "label": "deepseek-v4-flash-dspark",

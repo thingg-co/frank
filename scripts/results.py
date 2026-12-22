@@ -19,8 +19,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "spark"))
-from panel import results  # noqa: E402  (the one ranking, shared with the control page)
+sys.path.insert(0, str(ROOT / "agent"))
+from frank_local.control import results  # noqa: E402  (the one ranking, shared with the control page)
 
 FIELDS = ("label", "title", "detail", "lab", "note", "model", "window", "decode_tps", "prefill_tps",
           "thinking", "tool_call", "tool_loop", "recall", "date")
@@ -87,11 +87,10 @@ def splice(path: Path, block: str, indent: str = "") -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--runs", default=str(ROOT / "run" / "results.jsonl"), help="bench runs to merge (one JSON line each)")
     ap.add_argument("--publish", action="store_true", help="write docs/results.json and the table in docs/index.html")
     args = ap.parse_args()
     published = ROOT / "docs" / "results.json"
-    merged = results(published, Path(args.runs))
+    merged = results()  # merges docs/results.json with the newer runs in run/results.jsonl
     for i, m in enumerate(merged["models"], 1):
         steps = ", ".join(f"{tokens(r['tokens'])} {r['right']}/{r['of']}" for r in m["recall"])
         print(f"{i:2}. {m.get('title') or m['label']:<26} {m['label']:<26} exact to {tokens(m['reach']) if m['reach'] else 'none':<6} {steps}")

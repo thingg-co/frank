@@ -28,6 +28,8 @@ def chunk(delta, finish=None, usage=None):
 class Handler(BaseHTTPRequestHandler):
     requests: list = []
     script: list = []
+    served: list = ["mock-model"]   # what /models reports
+    served_changes: list = []       # one entry per /models GET: the server switching under us
 
     def log_message(self, *a):  # silence
         pass
@@ -39,8 +41,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.endswith("/models"):
+            if Handler.served_changes:
+                Handler.served = Handler.served_changes.pop(0)
             self._send(200, None)
-            self.wfile.write(json.dumps({"data": [{"id": "mock-model"}]}).encode())
+            self.wfile.write(json.dumps({"data": [{"id": m} for m in Handler.served]}).encode())
         elif self.path.endswith("/props"):
             self._send(200, None)
             self.wfile.write(json.dumps({"default_generation_settings": {"n_ctx": 4096}, "build_info": "mock"}).encode())
@@ -55,6 +59,10 @@ class Handler(BaseHTTPRequestHandler):
         if kind == "error":
             self._send(400, None)
             self.wfile.write(json.dumps({"error": {"message": payload, "type": "BadRequestError", "code": 400}}).encode())
+            return
+        if kind == "error500":
+            self._send(500, None)
+            self.wfile.write(json.dumps({"error": {"message": payload, "type": "InternalServerError", "code": 500}}).encode())
             return
         if not req.get("stream"):
             self._send(200, None)
@@ -85,6 +93,8 @@ def server():
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     Handler.requests = []
+    Handler.served = ["mock-model"]
+    Handler.served_changes = []
     yield f"http://127.0.0.1:{srv.server_port}/v1"
     srv.shutdown()
 
@@ -129,3 +139,41 @@ def test_refused_reasoning_effort_is_dropped_and_the_request_retried(server, tmp
     refused, retried, later = Handler.requests
     assert refused["reasoning_effort"] == "high"
     assert "reasoning_effort" not in retried and "reasoning_effort" not in later
+
+
+def test_switched_server_is_adopted_and_the_effort_remapped(server, tmp_path, ui):
+    """The exact switch-under-a-live-session failure: the request still carries the old
+    model's effort and llama.cpp answers with a template 500. The client picks up the
+    model the server serves now and retries with the effort that template takes."""
+    Handler.served_changes = [["glm-5.3-flash"], ["qwen4-35b-a3b"]]  # the switch lands between the two probes
+    Handler.requests.clear()
+    settings = Settings(base_url=server, permission_mode="auto", backend="llama.cpp", reasoning_effort="max", thinking="native")
+    client = Client(settings, model="glm-5.3-flash")  # the session started before the switch
+    Handler.script = [
+        ("error500", "Error: Jinja Exception: Unexpected reasoning effort max. Supported efforts are xhigh, high, low and off."),
+        ("text", "qwen answers"),
+    ]
+    agent = Agent(settings, client, ui, tmp_path, context_window=4096)
+    assert agent.run_turn("hello").strip() == "qwen answers"
+    assert client.model == "qwen4-35b-a3b"
+    refused, retried = Handler.requests
+    assert refused["model"] == "glm-5.3-flash" and refused["chat_template_kwargs"] == {"reasoning_effort": "max"}
+    assert retried["model"] == "qwen4-35b-a3b" and retried["chat_template_kwargs"] == {"reasoning_effort": "xhigh"}
+
+
+def test_turn_start_adopts_a_switched_server(server, tmp_path, ui):
+    """frank switch ran in another shell between turns: the next turn takes over the
+    model now served before its first request — name, effort, system prompt, window."""
+    Handler.served = ["qwen4-35b-a3b"]
+    Handler.requests.clear()
+    settings = Settings(base_url=server, permission_mode="auto", backend="llama.cpp", reasoning_effort="max", thinking="native")
+    client = Client(settings, model="glm-5.3-flash")
+    Handler.script = [("text", "hello from qwen")]
+    agent = Agent(settings, client, ui, tmp_path, context_window=8192)
+    assert agent.run_turn("hello").strip() == "hello from qwen"
+    assert client.model == "qwen4-35b-a3b"
+    assert agent.context_window == 4096  # the window the server reports now
+    first, = Handler.requests
+    assert first["model"] == "qwen4-35b-a3b"
+    assert first["chat_template_kwargs"] == {"reasoning_effort": "xhigh"}
+    assert "qwen4-35b-a3b" in agent.messages[0]["content"]  # the system prompt was rebuilt

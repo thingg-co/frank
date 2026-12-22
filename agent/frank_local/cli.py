@@ -55,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-c", "--continue", dest="cont", action="store_true", help="resume the latest session for this directory")
     p.add_argument("-r", "--resume", nargs="?", const="", metavar="ID", help="resume a session by id prefix, or the latest for this directory")
     p.add_argument("--cwd", help="working directory for the agent")
-    p.add_argument("--max-turns", type=int, help="tool rounds per user message")
+    p.add_argument("--max-turns", type=int, help="tool rounds per user message (0: no limit)")
     p.add_argument("--doctor", action="store_true", help="check the server: models, context, speed, tool calling")
     p.add_argument("--sessions", action="store_true", help="list saved sessions")
     p.add_argument("--web", action="store_true", help="serve the chat page, which shares sessions with the terminal")
@@ -123,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
 
     interactive = sys.stdin.isatty() and not args.prompt and not args.print_mode
     ui = UI(console, show_thinking=settings.show_thinking, interactive=interactive)
+    client.on_wait = ui.info  # status lines while a model switch waits itself out
     agent = Agent(settings, client, ui, cwd, context_window=window)
 
     session = None

@@ -19,7 +19,7 @@ min_context = 500000                    # complain when the server offers less t
 compact_threshold = 0.75                # summarise history past this share of the window
 show_thinking = true                      # the reasoning prints in grey as it streams; /think hides it
 send_reasoning_back = true              # keep the model's thinking in the history; false saves context
-max_iterations = 100                    # tool rounds per message
+max_iterations = 0                      # tool rounds per message; 0: no limit
 bash_timeout = 120                      # seconds a shell command may run unless the model asks for more (up to 600)
 
 
@@ -27,3 +27,14 @@ name = "Frank"
 system_prompt_extra = ""                # appended to the system prompt
 # temperature = 0.6                     # unset: the server uses the model's own generation_config
 # extra_body = { top_p = 0.95 }         # merged into every request
+
+# MCP servers registered as tools at agent start, under "<name>__<tool>".
+# Each is spawned in the background; a server that fails leaves the session
+# working as before, minus its tools. REA is the reverse-engineering server:
+#   [mcp_servers.rea]
+#   command = "/home/alex/.local/node/bin/rea"
+#   args = ["mcp"]
+#   env = { GHIDRA_INSTALL_DIR = "/opt/ghidra_12.2_PUBLIC" }
+#   # timeout = 600                     # seconds one tool call may take
+#   # startup_timeout = 60              # seconds the handshake may take
+#   # env can also narrow REA's tool surface: REA_MCP_TOOL_FAMILIES = "direct,session"
