@@ -39,7 +39,7 @@ class Settings:
     api_key: str = "local"
     model: str = ""                       # empty: first model the server lists
     backend: Backend = "auto"            # auto: whatever the server turns out to be when probed
-    max_tokens: int = 32768               # per response, thinking included; clamped to the room left in the window
+    max_tokens: int | None = None          # per-response cap; None: the whole remaining window, thinking included
     request_timeout: int = 300            # seconds without a byte from the server; llama.cpp streams progress while it fills a long prompt
     temperature: float | None = None     # None: server default
     context_window: int | None = None    # None: probe the server, else fall back to 32768
@@ -53,7 +53,7 @@ class Settings:
     allowed_commands: list[str] = field(default_factory=list)  # extra bash prefixes that never prompt
     max_tool_output_chars: int = 0        # 0: scale with the context window, about a tenth of it
     max_iterations: int = 0             # tool-call rounds per user turn; 0: no limit
-    bash_timeout: int = 120
+    bash_timeout: int = 600
     web_host: str = ""                   # frank --web listens here; empty: WEB_HOST in config/spark.env, else 127.0.0.1
     web_port: int = 8089                 # or WEB_PORT in config/spark.env
     projects_dir: str = "~/Development"  # the web page offers the folders in it for a new chat

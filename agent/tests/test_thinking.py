@@ -136,13 +136,21 @@ class RecordingClient(FakeClient):
         yield from super().stream(messages, tools, max_tokens)
 
 
-def test_max_tokens_is_clamped_to_the_room_left(tmp_path, ui):
+def test_max_tokens_defaults_to_the_whole_remaining_window(tmp_path, ui):
     client = RecordingClient([Turn(text="a"), Turn(text="b")], usage={"prompt_tokens": 70_000, "completion_tokens": 0})
     agent = make_agent(tmp_path, client, ui)
     agent.run_turn("one")
-    assert client.max_tokens == 32768           # plenty of room in a 100k window
+    est = int(sum(len(json.dumps(m, ensure_ascii=False)) for m in client.requests[0]) / 3.5)
+    assert client.max_tokens == 100_000 - est - 2048   # no cap: the room left in the window
     agent.run_turn("two")
     assert client.max_tokens == 100_000 - 70_000 - 2048
+
+
+def test_an_explicit_max_tokens_still_caps_each_response(tmp_path, ui):
+    client = RecordingClient([Turn(text="a")])
+    agent = make_agent(tmp_path, client, ui, max_tokens=5000)
+    agent.run_turn("one")
+    assert client.max_tokens == 5000
 
 
 def test_tool_output_limit_scales_with_the_window(tmp_path, ui):

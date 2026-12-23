@@ -515,7 +515,7 @@ def repl(agent: Agent, ui: UI, settings: Settings, info: dict) -> int:
                     start_turn(message)
                 elif not choice or choice.startswith("l"):
                     agent._queue_later(message)
-                    ui.info("queued — it goes when this turn finishes; an empty Enter sends it now")
+                    ui.info("queued; it goes when this turn finishes; an empty Enter sends it now")
                 elif choice.startswith("n"):
                     agent._interrupt("instruction", message)
                     ui.info("sent as the next instruction")

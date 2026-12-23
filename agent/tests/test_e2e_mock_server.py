@@ -163,7 +163,7 @@ def test_switched_server_is_adopted_and_the_effort_remapped(server, tmp_path, ui
 
 def test_turn_start_adopts_a_switched_server(server, tmp_path, ui):
     """frank switch ran in another shell between turns: the next turn takes over the
-    model now served before its first request — name, effort, system prompt, window."""
+    model now served before its first request: name, effort, system prompt, window."""
     Handler.served = ["qwen4-35b-a3b"]
     Handler.requests.clear()
     settings = Settings(base_url=server, permission_mode="auto", backend="llama.cpp", reasoning_effort="max", thinking="native")

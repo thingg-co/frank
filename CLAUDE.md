@@ -9,6 +9,15 @@
 - Always run at the highest reasoning effort a model supports. Never test or
   serve a model at a lowered effort to paper over behavior problems.
 
+## Output punctuation
+
+- Use plain ' and " for every quote in commands, code, tool arguments and
+  files frank writes. Unicode is allowed where a single glyph is the right
+  one (the banner, the spinner), but never mix typographic quotes or
+  non-breaking hyphens or dashes into anything executed or parsed; escape a
+  non-ASCII character as \uXXXX instead. `client.py` maps the usual slips to
+  ASCII as a backstop.
+
 ## Current direction
 
 - frank runs a small fast router model that holds the session and delegates

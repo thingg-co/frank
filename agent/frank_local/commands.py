@@ -50,7 +50,7 @@ def cmd_list() -> int:
     print(f"{'':<2} {'backend':<6} {'key':<32} {'kind':<6} title")
     for p in have:
         mark = "→" if cur and cur["key"] == p["key"] and cur["backend"] == p["backend"] else " "
-        print(f"{mark}  {p['backend']:<6} {p['key']:<32} {p['kind']:<6} {p['title']}{' — ' + p['detail'] if p.get('detail') else ''}")
+        print(f"{mark}  {p['backend']:<6} {p['key']:<32} {p['kind']:<6} {p['title']}{' - ' + p['detail'] if p.get('detail') else ''}")
     if missing:
         print(f"\n{missing} profile{'' if missing == 1 else 's'} under config/ still need weights: frank pull KEY")
     print("frank switch KEY  switches (stopping whatever serves now)")

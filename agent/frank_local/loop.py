@@ -20,6 +20,8 @@ from .session import Session
 from .tools import Registry, ToolContext, ToolResult, build_registry, truncate_middle
 
 COMPACT_NOTE = "[context compacted] Summary of the session so far:\n\n"
+REPEAT_NOTE = ("[frank] The reasoning looped: the same lines repeated with no tool call and no answer. "
+               "Make one tool call now, or write the answer in a few lines.")
 CHARS_PER_TOKEN = 3.5
 
 
@@ -215,6 +217,7 @@ class Agent:
         final = ""
         overflows = 0
         rounds = 0
+        nudges = 0
         while not self.settings.max_iterations or rounds < self.settings.max_iterations:
             rounds += 1
             self.maybe_compact()
@@ -229,6 +232,12 @@ class Agent:
             if turn is None:  # the stream stopped: hand whatever the user sent back
                 pending = self._drain(queue_too=False)  # a plain stop keeps the queue for later
                 raise TurnInterrupted(*pending) if pending else TurnInterrupted()
+            if turn.repeated and not turn.tool_calls and nudges < 2:
+                # the model burned time repeating itself; cut it loose and make it act
+                nudges += 1
+                self.ui.warn("the model was repeating itself without acting; nudged it to move on")
+                self._record({"role": "user", "content": REPEAT_NOTE})
+                continue
             final = turn.text
             if not turn.tool_calls:
                 pending = self._drain()  # typed in the last chunk, after the turn finished
@@ -248,10 +257,12 @@ class Agent:
         """One model request. None when the user interrupted the stream."""
         tools = self.registry.schemas() or None
         turn: Turn | None = None
-        # never ask for more than the window has left, or the server rejects the request
+        # never ask for more than the window has left, or the server rejects the request;
+        # with no cap configured the whole remaining room is the cap
         room = self.context_window - max(self.tokens_used(), self.estimate_tokens()) - 2048
+        cap = self.settings.max_tokens or room
         self.ui.phase("waiting for the model")
-        for kind, payload in self.client.stream(self.messages, tools, max_tokens=max(1024, min(self.settings.max_tokens, room)), stop=self.interrupt.is_set):
+        for kind, payload in self.client.stream(self.messages, tools, max_tokens=max(1024, min(cap, room)), stop=self.interrupt.is_set):
             if kind == "text":
                 self.ui.text(payload)
             elif kind == "reasoning":

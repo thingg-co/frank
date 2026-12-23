@@ -18,6 +18,46 @@ class ContextOverflow(Exception):
     """The server rejected the request because the prompt is too long."""
 
 
+# Models slip typographic punctuation into their output (' ' " " and the
+# non-breaking hyphen): the shell and the tools choke on it. Stream deltas are
+# mapped before they are accumulated, so the user, the history and the tools
+# all see ASCII. A \u escape inside a JSON string arrives as plain ASCII and
+# is decoded and mapped by ToolCall.parsed().
+ASCII_PUNCT = {
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2010": "-",
+    "\u2011": "-",
+    "\u2012": "-",
+    "\u2013": "-",
+    "\u2014": "-",
+    "\u2212": "-",
+    "\u2026": "...",
+    "\u00a0": " ",
+}
+_PUNCT = str.maketrans(ASCII_PUNCT)
+
+# A small model can repeat the same lines for a whole window without acting.
+# The tail of what it streams is watched: the same 100-character window three
+# times over is that loop, so the stream is cut there and the agent nudges it
+# into acting instead of burning the window.
+REPEAT_WATCH = 4000
+REPEAT_WINDOW = 100
+REPEAT_TIMES = 3
+
+
+def ascii_punct(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.translate(_PUNCT)
+    if isinstance(value, dict):
+        return {ascii_punct(k): ascii_punct(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [ascii_punct(v) for v in value]
+    return value
+
+
 @dataclass
 class ToolCall:
     id: str
@@ -27,10 +67,13 @@ class ToolCall:
     def parsed(self) -> dict[str, Any]:
         if not self.arguments.strip():
             return {}
-        data = json.loads(self.arguments)
+        try:
+            data = json.loads(self.arguments)
+        except json.JSONDecodeError:
+            data = json.loads(self.arguments.translate(_PUNCT))  # one retry: a model that quotes JSON strings with " "
         if not isinstance(data, dict):
             raise ValueError("tool arguments must be a JSON object")
-        return data
+        return ascii_punct(data)
 
     def to_message_part(self) -> dict[str, Any]:
         return {"id": self.id, "type": "function", "function": {"name": self.name, "arguments": self.arguments or "{}"}}
@@ -44,6 +87,7 @@ class Turn:
     tool_calls: list[ToolCall] = field(default_factory=list)
     usage: dict[str, int] = field(default_factory=dict)
     finish_reason: str | None = None
+    repeated: bool = False  # the stream was cut because the reasoning looped
 
 
 @dataclass
@@ -66,10 +110,12 @@ class StreamAccumulator:
         events: list[tuple[str, str]] = []
         r = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
         if r:
+            r = r.translate(_PUNCT)
             self.reasoning += r
             events.append(("reasoning", r))
         c = getattr(delta, "content", None)
         if c:
+            c = c.translate(_PUNCT)
             self.raw += c
             events += self._take(self._split.feed(c))
         for tc in getattr(delta, "tool_calls", None) or []:
@@ -85,7 +131,7 @@ class StreamAccumulator:
                 if getattr(fn, "name", None):
                     slot["name"] += fn.name if not slot["name"] else ""
                 if getattr(fn, "arguments", None):
-                    slot["arguments"] += fn.arguments
+                    slot["arguments"] += fn.arguments.translate(_PUNCT)
             events.append(("tool", slot["name"]))  # a call being written: something is happening
         return events
 
@@ -195,9 +241,11 @@ class Client:
         kw: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
-            "max_tokens": max_tokens or self.settings.max_tokens,
             "extra_body": self._extra_body(),
         }
+        cap = max_tokens if max_tokens is not None else self.settings.max_tokens
+        if cap:  # no cap at all: the server runs to its own limit
+            kw["max_tokens"] = cap
         if tools:
             kw["tools"] = tools
         if self.settings.temperature is not None:
@@ -264,10 +312,18 @@ class Client:
                         continue
                 if e.status_code == 400 and any(k in msg for k in ("context", "exceed", "too many tokens", "n_ctx", "too long", "maximum")):
                     raise ContextOverflow(str(e)) from e
-                if e.status_code == 503 and attempt < 5:  # model still loading
-                    time.sleep(delay)
-                    delay = min(delay * 2, 20)
-                    continue
+                if e.status_code == 503:  # model still loading
+                    if attempt < 5:
+                        time.sleep(delay)
+                        delay = min(delay * 2, 20)
+                        continue
+                    # 50 s of 503 retries is shorter than a model switch. The box is
+                    # usually seconds from serving again; wait it out the way the
+                    # connection-error path does rather than lose the turn to a model
+                    # that is mid-load.
+                    if not self._await_returned():
+                        raise
+                    return fn(*args, **kwargs)
                 raise
         raise RuntimeError("unreachable")
 
@@ -289,6 +345,8 @@ class Client:
             kw["extra_body"]["return_progress"] = True
         acc = StreamAccumulator()
         turn = Turn()
+        repeated = False
+        watch = ""  # the recent tail of what the model streams, watched for a loop
         stream = self._call(self._oa.chat.completions.create, **kw)
         try:
             for chunk in stream:
@@ -305,9 +363,16 @@ class Client:
                 choice = chunk.choices[0]
                 if choice.delta is not None:
                     for ev in acc.feed(choice.delta):
+                        if ev[0] in ("reasoning", "text"):
+                            watch = (watch + ev[1])[-REPEAT_WATCH:]
+                            if len(watch) >= REPEAT_WINDOW and watch.count(watch[-REPEAT_WINDOW:]) >= REPEAT_TIMES:
+                                repeated = True  # the same lines again with no tool call: cut it loose
+                                break
                         yield ev
                 if choice.finish_reason:
                     turn.finish_reason = choice.finish_reason
+                if repeated:
+                    break
         finally:
             stream.close()
         for ev in acc.finish():
@@ -315,6 +380,7 @@ class Client:
         turn.text = acc.text
         turn.reasoning = acc.reasoning
         turn.raw = acc.raw
+        turn.repeated = repeated
         turn.tool_calls = acc.tool_calls()
         yield ("done", turn)
 

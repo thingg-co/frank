@@ -5,7 +5,7 @@ import pytest
 
 from frank_local.client import ToolCall, Turn
 from frank_local.config import Settings
-from frank_local.loop import COMPACT_NOTE, Agent, TurnInterrupted
+from frank_local.loop import COMPACT_NOTE, REPEAT_NOTE, Agent, TurnInterrupted
 from frank_local.session import Session
 
 
@@ -152,6 +152,25 @@ def test_interrupt_after_tools_is_drained(tmp_path, ui):
     assert ei.value.mode == "instruction" and ei.value.text == "stop and do it differently"
     # the tool result is still in the history, so the next turn can build on it
     assert agent.messages[-1]["role"] == "tool"
+
+
+def test_a_repeated_turn_is_nudged_into_acting(tmp_path, ui):
+    # the loop failure: a cut turn with no tool call gets a nudge instead of ending the turn
+    client = FakeClient([
+        Turn(text="", reasoning="the same lines over and over", repeated=True),
+        Turn(text="done"),
+    ])
+    agent = make_agent(tmp_path, client, ui)
+    assert agent.run_turn("go") == "done"
+    last = client.requests[1][-1]
+    assert last["role"] == "user" and last["content"] == REPEAT_NOTE
+
+
+def test_a_repeated_turn_gives_up_after_two_nudges(tmp_path, ui):
+    client = FakeClient([Turn(repeated=True), Turn(repeated=True), Turn(repeated=True)])
+    agent = make_agent(tmp_path, client, ui)
+    assert agent.run_turn("go") == ""
+    assert sum(1 for m in agent.messages if m["role"] == "user" and m["content"] == REPEAT_NOTE) == 2
 
 
 def test_unknown_tool_and_bad_json(tmp_path, ui):

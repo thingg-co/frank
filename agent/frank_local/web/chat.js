@@ -379,7 +379,7 @@ async function rename(c) {
 }
 
 async function remove(c) {
-  if (!confirm("Delete “" + c.title + "”? It moves to sessions/trash on the server.")) return;
+  if (!confirm("Delete \"" + c.title + "\"? It moves to sessions/trash on the server.")) return;
   try { await api("/api/chats/" + encodeURIComponent(c.id) + "/delete", {}); } catch (e) { alert(e.message); return; }
   if (c.id === S.id) location.hash = "";
   await refreshList();

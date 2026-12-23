@@ -1117,3 +1117,4 @@
   }
  ]
 }
+{"kind": "bench", "date": "2026-12-23", "label": "qwen3.5-9b-abliterated", "title": "qwen3.5-9b-abliterated", "detail": "", "note": "", "model": "qwen3.5-9b-abliterated", "window": 262144, "decode_tps": 23.1, "ttft_ms": 164, "thinking": true, "tool_call": true, "tool_loop": true, "recall": [{"tokens": 8851, "right": 3, "of": 3, "tool_call": true, "seconds": 14, "finish": "tool_calls", "written": 226}], "prefill_tps": 632}

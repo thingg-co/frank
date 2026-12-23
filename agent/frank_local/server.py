@@ -32,6 +32,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+# Path to the memory watcher script; the control plane sources it on start
+MEMORY_WATCHER_PATH = "/home/alex/Development/frank/agent/frank_local/memory_watcher.sh"
+
 _SPLIT = re.compile(r"(.*)-\d{5}-of-(\d{5})\.gguf$")
 _UNITS = {
     "llama": "llama-server",
@@ -664,7 +667,12 @@ def serve_llama(key: str, cfg: dict | None = None) -> int:
     args += shlex.split(p.get("EXTRA_ARGS", "") + " " + cfg.get("LLAMA_EXTRA", ""))
     log(f"{key} on :{cfg['PORT']} ({key}, ctx {ctx} x {slots} slot(s), kv {p.get('KV_TYPE', 'f16')})")
     log("llama-server " + " ".join(args))
+
     os.execvpe(args[0], args, _env())
+    # Source the memory watcher script after the llama-server starts
+    log("memory_watch: sourcing memory watcher")
+    os.system(f"source {MEMORY_WATCHER_PATH}")
+
 
 
 def serve_vllm(key: str, cfg: dict | None = None) -> int:
@@ -837,7 +845,12 @@ def serve_comfy(key: str, cfg: dict | None = None) -> int:
     log(f"{key} on :{port} (ComfyUI {_COMFY_TAG}, weights at {weights})")
     args = [str(venv / "bin" / "python"), str(comfy / "main.py"),
             "--listen", "0.0.0.0", "--port", str(port), "--disable-auto-launch"]
+
     os.execvpe(args[0], args, _env())
+    # Source the memory watcher script after the llama-server starts
+    log("memory_watch: sourcing memory watcher")
+    os.system(f"source {MEMORY_WATCHER_PATH}")
+
 
 
 # ---- pull -------------------------------------------------------------------
