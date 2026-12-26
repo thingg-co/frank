@@ -657,9 +657,10 @@ changes and redistribution are allowed; commercial use is not.
 
 Required Notice: Copyright 2026 thingg.co
 
-The license covers this repository. The models, llama.cpp, vLLM and the
-container image it downloads onto the Spark are separate works under their own
-licenses.
+Telnyx gets unlimited use of the code for any purpose, commercial use
+included; the grant is in `LICENSE.md`. The license covers the code in this
+repository: the models, llama.cpp, vLLM and the container image it downloads
+onto the Spark are separate works under their own licenses.
 
 ## Open ends
 

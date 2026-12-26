@@ -71,3 +71,9 @@ The **licensor** is the individual or entity offering these terms, and the **sof
 **Your licenses** are all the licenses granted to you for the software under these terms.
 
 **Use** means anything you do with the software requiring one of your licenses.
+
+## Grant to Telnyx
+
+The licensor grants Telnyx a worldwide, perpetual, royalty-free license to use, copy, modify, distribute, and make new works based on the software for any purpose, including commercial purposes, without limitation.
+
+This grant covers the software only. The models the software runs or serves are separate works under their own licenses, and nothing in these terms grants any license to them. The rest of these terms apply to Telnyx as written, including the patent license and the patent defense.
