@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from frank_local.client import ToolCall, Turn
+from frank_local.client import ContextOverflow, ToolCall, Turn
 from frank_local.config import Settings
 from frank_local.loop import COMPACT_NOTE, REPEAT_NOTE, Agent, TurnInterrupted
 from frank_local.session import Session
@@ -233,3 +233,109 @@ def test_instruction_files_are_read_again_after_compaction_and_clear(tmp_path, u
     (tmp_path / "CLAUDE.md").write_text("Use spaces.")
     agent.reset()
     assert "Use spaces." in agent.messages[0]["content"] and "Use tabs." not in agent.messages[0]["content"]
+
+
+class StubRegistry:
+    """Just schemas: no built-in tools, no MCP servers, deterministic sizes."""
+
+    def __init__(self, schemas):
+        self._schemas = list(schemas)
+
+    def schemas(self):
+        return list(self._schemas)
+
+    def names(self):
+        return [s["function"]["name"] for s in self._schemas]
+
+    def get(self, name):
+        return None
+
+
+def schema_of(name: str, chars: int) -> dict:
+    """A tool schema that dumps to exactly `chars` characters."""
+    s = {"type": "function",
+         "function": {"name": name, "description": "", "parameters": {"type": "object", "properties": {}}}}
+    s["function"]["description"] = "x" * (chars - len(json.dumps(s, ensure_ascii=False)))
+    assert len(json.dumps(s, ensure_ascii=False)) == chars
+    return s
+
+
+def make_trim_agent(tmp_path, ui, schemas, context_window):
+    return Agent(Settings(permission_mode="auto"), FakeClient([]), ui, tmp_path,
+                 registry=StubRegistry(schemas), context_window=context_window)
+
+
+def test_fit_tools_drops_the_widest_schemas_first(tmp_path, ui):
+    schemas = [schema_of(n, c) for n, c in
+               [("wide", 30_000), ("medium", 20_000), ("small", 5_000), ("tiny", 4_000), ("smallest", 1_000)]]
+    agent = make_trim_agent(tmp_path, ui, schemas, 40_000)
+    tools = agent.fit_tools()
+    # budget: (0.75 * 40_000 - 12_000) * 3.5 / 1.25 = 50_400 characters
+    assert {t["function"]["name"] for t in tools} == {"medium", "small", "tiny", "smallest"}
+    assert agent._tool_chars == 30_000
+    assert "trimmed 1 of 5 tool schemas" in ui.console.file.getvalue()
+    agent.fit_tools()  # the same trim again: no repeated warning
+    assert ui.console.file.getvalue().count("trimmed") == 1
+
+
+def test_fit_tools_keeps_everything_that_fits(tmp_path, ui):
+    schemas = [schema_of(n, 10_000) for n in "abcdef"]
+    agent = make_trim_agent(tmp_path, ui, schemas, 100_000)
+    tools = agent.fit_tools()
+    assert len(tools) == 6
+    assert agent._tool_chars == 60_000
+    assert agent._schemas == tools
+    assert "trimmed" not in ui.console.file.getvalue()
+
+
+def test_the_estimate_includes_the_tools(tmp_path, ui):
+    schemas = [schema_of(n, 10_000) for n in "abc"]
+    agent = make_trim_agent(tmp_path, ui, schemas, 100_000)
+    agent.fit_tools()
+    agent.messages.append({"role": "user", "content": "hello"})
+    msg_chars = sum(len(json.dumps(m, ensure_ascii=False)) for m in agent.messages)
+    assert agent.estimate_tokens() == int((msg_chars + 30_000) / 3.5)
+
+
+class SwitchingClient(FakeClient):
+    """The first request overflows; follow() then reports the smaller window,
+    the way a mid-turn frank switch to a small model lands."""
+
+    def __init__(self, turns):
+        super().__init__(turns)
+        self.tool_sets = []
+        self.follow_calls = 0
+        self.overflown = False
+
+    def stream(self, messages, tools=None, max_tokens=None, stop=None):
+        self.tool_sets.append(tools)
+        if not self.overflown:
+            self.overflown = True
+            raise ContextOverflow("400 This model's maximum context length is 40000 tokens")
+        return super().stream(messages, tools, max_tokens, stop)
+
+    def follow(self):
+        self.follow_calls += 1
+        if self.follow_calls == 1:
+            return {"models": ["fake"], "adopted": None, "context": 100_000}
+        return {"models": ["new"], "adopted": "new", "context": 40_000}
+
+
+def test_an_overflow_after_a_switch_picks_up_the_window_and_trims(tmp_path, ui, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    schemas = [schema_of(n, 10_000) for n in "abcdef"]
+    client = SwitchingClient([Turn(text="done")])
+    agent = Agent(Settings(permission_mode="auto"), client, ui, tmp_path,
+                  registry=StubRegistry(schemas), context_window=100_000)
+    out = agent.run_turn("go")
+    assert out == "done"
+    assert agent.context_window == 40_000
+    # the overflowing request still carried every tool; the retry carried the trimmed surface
+    assert len(client.tool_sets[0]) == 6
+    assert len(client.tool_sets[1]) == 5
+    assert agent._tool_chars == 50_000
+    text = ui.console.file.getvalue()
+    assert "the server now serves new" in text
+    assert "trimmed 1 of 6 tool schemas" in text
+    assert agent.messages[1]["content"].startswith(COMPACT_NOTE)
+    assert [m["role"] for m in agent.messages] == ["system", "user", "assistant", "user", "assistant"]

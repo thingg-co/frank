@@ -1,3 +1,3 @@
 """frank-local: a terminal coding agent for a locally served model."""
 
-__version__ = "0.6.1"
+__version__ = "0.6.2"

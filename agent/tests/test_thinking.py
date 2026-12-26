@@ -140,7 +140,8 @@ def test_max_tokens_defaults_to_the_whole_remaining_window(tmp_path, ui):
     client = RecordingClient([Turn(text="a"), Turn(text="b")], usage={"prompt_tokens": 70_000, "completion_tokens": 0})
     agent = make_agent(tmp_path, client, ui)
     agent.run_turn("one")
-    est = int(sum(len(json.dumps(m, ensure_ascii=False)) for m in client.requests[0]) / 3.5)
+    # the request carries the tool schemas too, so the room counts them
+    est = int((sum(len(json.dumps(m, ensure_ascii=False)) for m in client.requests[0]) + agent._tool_chars) / 3.5)
     assert client.max_tokens == 100_000 - est - 2048   # no cap: the room left in the window
     agent.run_turn("two")
     assert client.max_tokens == 100_000 - 70_000 - 2048

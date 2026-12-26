@@ -37,4 +37,7 @@ system_prompt_extra = ""                # appended to the system prompt
 #   env = { GHIDRA_INSTALL_DIR = "/opt/ghidra_12.2_PUBLIC" }
 #   # timeout = 600                     # seconds one tool call may take
 #   # startup_timeout = 60              # seconds the handshake may take
-#   # env can also narrow REA's tool surface: REA_MCP_TOOL_FAMILIES = "direct,session"
+#   # env can also narrow REA's tool surface, whole families (direct, enhanced,
+#   # session, native, artifact, ...). REA ships ~290 tools, about 129k tokens of
+#   # schemas; the control plane wants "direct,enhanced,session,native": 135
+#   # tools, about 50k. On a narrow window the loop also trims the schemas.

@@ -23,6 +23,11 @@ COMPACT_NOTE = "[context compacted] Summary of the session so far:\n\n"
 REPEAT_NOTE = ("[frank] The reasoning looped: the same lines repeated with no tool call and no answer. "
                "Make one tool call now, or write the answer in a few lines.")
 CHARS_PER_TOKEN = 3.5
+# Tool schemas are JSON: the tokenizer counts more tokens in them than
+# CHARS_PER_TOKEN suggests (measured 1.17x on a GLM tokenizer, similar for Qwen).
+JSON_SLACK = 1.25
+# What a hard compaction leaves behind: the summary, the system prompt, the ack.
+COMPACT_FLOOR_TOKENS = 12_000
 
 
 class TurnInterrupted(Exception):
@@ -68,6 +73,12 @@ class Agent:
         self.ctx = ToolContext(cwd=self.cwd, agent=self)
         self.last_usage: dict[str, int] = {}
         self._floor = 1  # len(messages) right after the last compaction; blocks back-to-back compactions
+        # The tool surface as it fits the window: schemas trimmed when they alone
+        # would not fit under it (fit_tools), cached for the summary request
+        # (the server has that prefix cached, so it wants the same tools).
+        self._schemas: list[dict[str, Any]] | None = None
+        self._tool_chars = 0
+        self._tool_trimmed = -1
         self.owner = "the terminal"  # named in the lock, so the other side can say who has the session
         # The prompt thread interrupts a running turn through these; the turn
         # thread checks interrupt between chunks and drains at each step
@@ -227,6 +238,7 @@ class Agent:
                 overflows += 1
                 if overflows > 2:
                     raise
+                self._follow_server()  # a switch mid-turn changed the model and the window
                 self.compact(hard=True)
                 continue
             if turn is None:  # the stream stopped: hand whatever the user sent back
@@ -255,7 +267,7 @@ class Agent:
 
     def _step(self) -> Turn | None:
         """One model request. None when the user interrupted the stream."""
-        tools = self.registry.schemas() or None
+        tools = self.fit_tools()
         turn: Turn | None = None
         # never ask for more than the window has left, or the server rejects the request;
         # with no cap configured the whole remaining room is the cap
@@ -329,8 +341,45 @@ class Agent:
         self._record({"role": "tool", "tool_call_id": tc.id, "name": tc.name, "content": content or "(empty)"})
 
     # ---- context management -------------------------------------------------
+    def fit_tools(self) -> list[dict[str, Any]] | None:
+        """The tool schemas this request carries, trimmed when they alone would
+        not fit under the window.
+
+        Compaction shrinks the conversation but never the tools, so a wide tool
+        surface on a narrow window (frank switch to a small model) overflows no
+        matter what the history does: the request stays oversized after every
+        compaction. Kept smallest first, deterministically, so the big niche
+        schemas are the first to go. Cached, so the compaction summary request
+        carries the same surface the serving request does (the server has that
+        prefix cached)."""
+        schemas = self.registry.schemas()
+        if not schemas:
+            self._schemas = None
+            self._tool_chars = 0
+            return None
+        sizes = [len(json.dumps(s, ensure_ascii=False)) for s in schemas]
+        # budget in characters: what is left for the tools after a hard compaction
+        # (the floor) and under the compaction threshold, with the JSON slack the
+        # tokenizer adds over CHARS_PER_TOKEN
+        budget = int((self.settings.compact_threshold * self.context_window - COMPACT_FLOOR_TOKENS)
+                     * CHARS_PER_TOKEN / JSON_SLACK)
+        keep: list[dict[str, Any]] = []
+        chars = 0
+        for i in sorted(range(len(sizes)), key=lambda i: (sizes[i], i)):
+            if keep and chars + sizes[i] > budget:
+                break
+            keep.append(schemas[i])
+            chars += sizes[i]
+        self._schemas = keep
+        self._tool_chars = chars
+        dropped = len(schemas) - len(keep)
+        if dropped and dropped != self._tool_trimmed:
+            self._tool_trimmed = dropped
+            self.ui.warn(f"trimmed {dropped} of {len(schemas)} tool schemas to fit the {self.context_window}-token window")
+        return keep or None
+
     def estimate_tokens(self) -> int:
-        return int(sum(len(json.dumps(m, ensure_ascii=False)) for m in self.messages) / CHARS_PER_TOKEN)
+        return int((sum(len(json.dumps(m, ensure_ascii=False)) for m in self.messages) + self._tool_chars) / CHARS_PER_TOKEN)
 
     def tokens_used(self) -> int:
         if self.last_usage:
@@ -338,6 +387,7 @@ class Agent:
         return self.estimate_tokens()
 
     def maybe_compact(self) -> None:
+        self.fit_tools()  # every request carries the tools; the estimate says so
         if len(self.messages) <= self._floor + 2:
             return  # nothing new since the last compaction (or the session just started)
         if self.tokens_used() > self.settings.compact_threshold * self.context_window:
@@ -363,6 +413,7 @@ class Agent:
         return text
 
     def compact(self, hard: bool = False) -> None:
+        self.fit_tools()
         self.ui.info("compacting context...")
         self.ui.phase("compacting the conversation")
         # a longer window earns a longer summary: 800 words at 128k, 6400 at 1M
@@ -373,7 +424,7 @@ class Agent:
             # Ask at the end of the real conversation, tools and all: the server has that
             # prefix cached, so the summary costs seconds instead of a refill of the window.
             try:
-                summary = self.client.complete([*self.messages, {"role": "user", "content": brief}], max_tokens=out_tokens + 4096, tools=self.registry.schemas() or None)
+                summary = self.client.complete([*self.messages, {"role": "user", "content": brief}], max_tokens=out_tokens + 4096, tools=self._schemas or None)
             except ContextOverflow:
                 pass
         if not summary:
