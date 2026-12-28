@@ -79,3 +79,24 @@ finished; a leftover `.incomplete` file from an interrupted pull was removed.
   with `make ghidra_opt ARCH_TYPE= OSDIR=linux_arm_64` and install to
   Ghidra/Features/Decompiler/os/linux_arm_64/decompile). `rea doctor` reports
   ghidra available. Metasploit 6.5.16 is installed from the rapid7 repo.
+
+## Resume notes (2026-12-26)
+
+- The abliterated Neutrino-2 build is verified working and serving on :8080.
+  It is built by `tools/build_gguf.py` (env-var driven, in-place rank-1 refusal
+  direction removal on attn_output, per-expert ffn_down_exps, token_embd;
+  directions transplanted from AtomicChat's Inkling-2-Mini AD LoRA, verified
+  numerically against the dequant cache). `tools/verify_abl.py` byte-checks
+  unedited tensors and compares dequantized `|v^T W'|` to base; `tools/probe_refusal.py`
+  runs harmful + harmless probes.
+- Verified serving: 0/10 harmful refusals (base answers 7/10 refusing),
+  0/4 harmless controls unchanged, coherent answers; `frank --doctor` reports
+  43.9 tok/s, 617 ms to first token, thinking ok, tool call ok, tool loop ok.
+- Committed and pushed: neutrino repo `24003f5` (tools/build_gguf.py,
+  tools/verify_abl.py, tools/probe_refusal.py) and frank repo `c4223c8`
+  (frank-local bumped to 0.6.3 in `__init__.py` and `pyproject.toml`).
+- `config/models/neutrino-2-abliterated.env` (untracked local config; frank's
+  .gitignore excludes `config/models/*.env`) is in place with the profile,
+  attribution line and `UNCENSORED=abliterated`.
+- The abliterated build is still serving on :8080; the neutrino-2 profile
+  is still available for rollback.
