@@ -39,7 +39,7 @@ class Settings:
     api_key: str = "local"
     model: str = ""                       # empty: first model the server lists
     backend: Backend = "auto"            # auto: whatever the server turns out to be when probed
-    max_tokens: int | None = None          # per-response cap; None: the whole remaining window, thinking included
+    max_tokens: int | None = 32768         # per-response cap; None: the whole remaining window, thinking included
     request_timeout: int = 300            # seconds without a byte from the server; llama.cpp streams progress while it fills a long prompt
     temperature: float | None = None     # None: server default
     context_window: int | None = None    # None: probe the server, else fall back to 32768

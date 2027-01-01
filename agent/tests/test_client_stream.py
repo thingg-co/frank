@@ -72,6 +72,76 @@ def test_llama_cpp_prompt_progress_is_asked_for_and_passed_on():
     assert c.complete([{"role": "user", "content": "x"}]) == "hi"  # complete() rides the same stream
 
 
+def test_continue_final_asks_the_server_to_continue_the_last_message():
+    def chunk(content=None, finish=None):
+        choice = SimpleNamespace(delta=delta(content=content), finish_reason=finish)
+        return SimpleNamespace(usage=None, choices=[choice], model_extra=None)
+
+    class Stream(list):
+        def close(self):
+            pass
+
+    sent = {}
+
+    def create(**kw):
+        sent.update(kw)
+        return Stream([chunk(content=" more", finish="stop")])
+
+    c = Client(Settings(backend="llama.cpp", model="m"))
+    c._oa = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    events = list(c.stream([{"role": "user", "content": "x"},
+                            {"role": "assistant", "content": "first "}], continue_final=True))
+    assert sent["extra_body"]["continue_final_message"] is True
+    assert sent["extra_body"]["add_generation_prompt"] is False
+    assert events[-1][0] == "done"
+    # a plain request leaves both off
+    sent.clear()
+    list(c.stream([{"role": "user", "content": "x"}]))
+    assert "continue_final_message" not in sent["extra_body"]
+    assert "add_generation_prompt" not in sent["extra_body"]
+
+
+def test_continuing_mid_think_resumes_inside_the_block():
+    acc = StreamAccumulator(continuing="\u003cthink\u003epartial thinking")
+    acc.feed(delta(content=" more thinking"))
+    acc.feed(delta(content="\u003c/think\u003eanswer"))
+    assert acc.reasoning == " more thinking"
+    assert acc.text == "answer"
+
+
+def test_continuing_after_the_think_block_is_answer_text():
+    acc = StreamAccumulator(continuing="\u003cthink\u003epartial\u003c/think\u003eans")
+    acc.feed(delta(content="wer"))
+    assert acc.text == "wer" and acc.reasoning == ""
+
+
+def test_continuing_completes_a_split_close_tag():
+    acc = StreamAccumulator(continuing="\u003cthink\u003epartial\u003c/th")
+    acc.feed(delta(content="ink\u003eanswer"))
+    assert acc.reasoning == "" and acc.text == "answer"
+
+
+def test_continuing_a_mid_think_message_streams_the_rest_as_reasoning():
+    def chunk(content=None, finish=None):
+        choice = SimpleNamespace(delta=delta(content=content), finish_reason=finish)
+        return SimpleNamespace(usage=None, choices=[choice], model_extra=None)
+
+    class Stream(list):
+        def close(self):
+            pass
+
+    c = Client(Settings(backend="llama.cpp", model="m"))
+    c._oa = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+        create=lambda **kw: Stream([chunk(content=" more", finish=None),
+                                    chunk(content="\u003c/think\u003edone", finish="stop")]))))
+    events = list(c.stream([{"role": "user", "content": "x"},
+                            {"role": "assistant", "content": "\u003cthink\u003epartial"}], continue_final=True))
+    assert ("reasoning", " more") in events
+    assert ("text", "done") in events
+    turn = events[-1][1]
+    assert turn.reasoning == " more" and turn.text == "done"
+
+
 def test_tool_call_typographic_quotes_become_ascii():
     # the smaller models emit typographic quotes and a non-breaking hyphen inside JSON strings;
     # JSON keeps them as content, but the shell then chokes on them

@@ -70,6 +70,27 @@ class Handler(BaseHTTPRequestHandler):
                                          "usage": {"prompt_tokens": 1, "completion_tokens": 1}}).encode())
             return
         self._send(200, None, stream=True)
+        if kind == "cut":  # a long response the client cuts at 90% of max_tokens
+            self.wfile.write(sse(chunk({"role": "assistant", "reasoning_content": "hmm "})))
+            for i in range(0, len(payload), 200):
+                try:
+                    self.wfile.write(sse(chunk({"content": payload[i:i + 200]})))
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+            return
+        if kind == "content_cut":  # prompted content only (thinking inline), cut at 90%
+            for i in range(0, len(payload), 200):
+                try:
+                    self.wfile.write(sse(chunk({"content": payload[i:i + 200]})))
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+            return
+        if kind == "content":  # prompted content only, finished
+            self.wfile.write(sse(chunk({"content": payload})))
+            self.wfile.write(sse(chunk({}, finish="stop")))
+            self.wfile.write(sse(chunk({}, usage={"prompt_tokens": 120, "completion_tokens": 30})))
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
         if kind == "text":
             self.wfile.write(sse(chunk({"role": "assistant", "reasoning_content": "hmm "})))
             for word in payload.split(" "):
@@ -121,6 +142,44 @@ def test_probe_and_tool_loop(server, tmp_path, ui):
     assert second["messages"][2]["tool_calls"][0]["id"] == "call_abc"
     assert "answer=42" in second["messages"][3]["content"]
     assert second["messages"][2]["reasoning_content"] == "hmm "
+
+
+def test_a_response_cut_at_max_tokens_is_continued(server, tmp_path, ui):
+    Handler.requests.clear()
+    settings = Settings(base_url=server, permission_mode="auto", backend="llama.cpp",
+                        reasoning_effort="high", thinking="native", max_tokens=2000, context_window=100_000)
+    client = Client(settings)
+    client.probe()
+    long_text = " ".join(str(i) for i in range(2000))  # varied, so the loop detector leaves it alone
+    Handler.script = [("cut", long_text), ("text", "rest")]
+    agent = Agent(settings, client, ui, tmp_path, context_window=100_000)
+    out = agent.run_turn("go")
+    # 0.9 * 2000 * 3.5 = 6300 chars: the stream is cut after 32 chunks of 200
+    assert out == long_text[:6400] + "rest "
+    first, second = Handler.requests
+    assert second["continue_final_message"] is True and second["add_generation_prompt"] is False
+    assert second["messages"][-1] == {"role": "assistant", "content": long_text[:6400], "reasoning_content": "hmm "}
+    assert agent.messages[2]["content"] == long_text[:6400] + "rest "
+    assert agent.last_usage == {"prompt_tokens": 120, "completion_tokens": 30}
+
+
+def test_a_prompted_response_cut_mid_think_is_continued_as_reasoning(server, tmp_path, ui):
+    Handler.requests.clear()
+    settings = Settings(base_url=server, permission_mode="auto", backend="llama.cpp",
+                        reasoning_effort="max", thinking="prompted", max_tokens=2000, context_window=100_000)
+    client = Client(settings)
+    client.probe()
+    thought = " ".join(str(i) for i in range(2000))
+    Handler.script = [("content_cut", "\u003cthink\u003e" + thought), ("content", " more\u003c/think\u003eanswer")]
+    agent = Agent(settings, client, ui, tmp_path, context_window=100_000)
+    out = agent.run_turn("go")
+    assert out == "answer"
+    first, second = Handler.requests
+    partial = second["messages"][-1]["content"]
+    assert partial.startswith("\u003cthink\u003e") and "\u003c/think\u003e" not in partial
+    assert second["continue_final_message"] is True and second["add_generation_prompt"] is False
+    # the continuation resumed inside the block: the rest is reasoning, the answer only the tail
+    assert agent.messages[2]["content"] == partial + " more\u003c/think\u003eanswer"
 
 
 def test_refused_reasoning_effort_is_dropped_and_the_request_retried(server, tmp_path, ui):

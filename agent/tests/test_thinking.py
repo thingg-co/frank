@@ -131,14 +131,23 @@ def test_set_effort_rebuilds_the_prompt_only_when_it_matters(tmp_path, ui):
 
 
 class RecordingClient(FakeClient):
-    def stream(self, messages, tools=None, max_tokens=None, stop=None):
+    def stream(self, messages, tools=None, max_tokens=None, stop=None, continue_final=False):
         self.max_tokens = max_tokens
-        yield from super().stream(messages, tools, max_tokens)
+        yield from super().stream(messages, tools, max_tokens, stop, continue_final=continue_final)
 
 
-def test_max_tokens_defaults_to_the_whole_remaining_window(tmp_path, ui):
+def test_max_tokens_defaults_to_the_tuned_cap_and_clamps_to_the_room(tmp_path, ui):
     client = RecordingClient([Turn(text="a"), Turn(text="b")], usage={"prompt_tokens": 70_000, "completion_tokens": 0})
     agent = make_agent(tmp_path, client, ui)
+    agent.run_turn("one")
+    assert client.max_tokens == 32768   # the tuned default cap
+    agent.run_turn("two")
+    assert client.max_tokens == 100_000 - 70_000 - 2048   # clamped to the room left in the window
+
+
+def test_no_max_tokens_uses_the_whole_remaining_window(tmp_path, ui):
+    client = RecordingClient([Turn(text="a"), Turn(text="b")], usage={"prompt_tokens": 70_000, "completion_tokens": 0})
+    agent = make_agent(tmp_path, client, ui, max_tokens=None)
     agent.run_turn("one")
     # the request carries the tool schemas too, so the room counts them
     est = int((sum(len(json.dumps(m, ensure_ascii=False)) for m in client.requests[0]) + agent._tool_chars) / 3.5)

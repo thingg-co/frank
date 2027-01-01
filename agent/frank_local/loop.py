@@ -15,19 +15,45 @@ from .client import Client, ContextOverflow, ToolCall, Turn
 from .config import Settings
 from .permissions import PermissionManager
 from .prompt import build_system_prompt
-from .render import UI
+from .render import UI, fmt_tokens
 from .session import Session
 from .tools import Registry, ToolContext, ToolResult, build_registry, truncate_middle
 
 COMPACT_NOTE = "[context compacted] Summary of the session so far:\n\n"
 REPEAT_NOTE = ("[frank] The reasoning looped: the same lines repeated with no tool call and no answer. "
                "Make one tool call now, or write the answer in a few lines.")
+CONTINUE_MAX = 4  # continuations of one response cut off at max_tokens
+CONTINUE_NOTE = ("[frank] You were cut off at the token limit. Continue exactly where you stopped, "
+                 "without repeating anything already written.")
 CHARS_PER_TOKEN = 3.5
 # Tool schemas are JSON: the tokenizer counts more tokens in them than
 # CHARS_PER_TOKEN suggests (measured 1.17x on a GLM tokenizer, similar for Qwen).
 JSON_SLACK = 1.25
 # What a hard compaction leaves behind: the summary, the system prompt, the ack.
 COMPACT_FLOOR_TOKENS = 12_000
+
+
+def _complete_call(tc: ToolCall) -> bool:
+    """True when the tool call's arguments are a complete JSON object (not cut off)."""
+    if not tc.arguments.strip():
+        return False
+    try:
+        tc.parsed()
+    except (ValueError, json.JSONDecodeError):
+        return False
+    return True
+
+
+def _merge_turn(turn: Turn, cont: Turn) -> Turn:
+    """Fold a continuation into the turn it continues."""
+    turn.text += cont.text
+    turn.reasoning += cont.reasoning
+    turn.raw += cont.raw
+    turn.tool_calls.extend(cont.tool_calls)
+    turn.usage = cont.usage or turn.usage
+    turn.finish_reason = cont.finish_reason
+    turn.repeated = cont.repeated
+    return turn
 
 
 class TurnInterrupted(Exception):
@@ -266,18 +292,95 @@ class Agent:
         return final
 
     def _step(self) -> Turn | None:
-        """One model request. None when the user interrupted the stream."""
+        """One model response, continued automatically when cut off at the token cap.
+        None when the user interrupted the stream."""
         tools = self.fit_tools()
-        turn: Turn | None = None
         # never ask for more than the window has left, or the server rejects the request;
         # with no cap configured the whole remaining room is the cap
         room = self.context_window - max(self.tokens_used(), self.estimate_tokens()) - 2048
         cap = self.settings.max_tokens or room
-        self.ui.phase("waiting for the model")
-        for kind, payload in self.client.stream(self.messages, tools, max_tokens=max(1024, min(cap, room)), stop=self.interrupt.is_set):
+        limit = max(1024, min(cap, room))
+        turn = self._stream_once(self.messages, tools, limit)
+        if turn is None:
+            self.ui.turn_end()
+            self.ui.warn("interrupted")
+            return None
+        completion = 0
+        if turn.usage:
+            self.last_usage = turn.usage
+            completion = turn.usage.get("completion_tokens", 0)
+        continuations = 0
+        while turn.finish_reason == "length" and not turn.repeated:
+            # cut off at the token limit: continue the response where it stopped
+            if turn.tool_calls:
+                complete = [tc for tc in turn.tool_calls if _complete_call(tc)]
+                partial = len(turn.tool_calls) - len(complete)
+                turn.tool_calls = complete
+                if complete:
+                    note = f"running {len(complete)} complete tool call(s)"
+                    if partial:
+                        note += f", dropping {partial} incomplete"
+                    self.ui.info(note)
+                    break
+                # only incomplete calls: drop them and continue the response
+            if continuations >= CONTINUE_MAX:
+                self.ui.warn(f"response was cut off at max_tokens ({fmt_tokens(completion)} tokens "
+                             f"after {continuations} continuations)")
+                break
+            continuations += 1
+            msg = self._partial_message(turn)
+            room = self.context_window - max(self.tokens_used(), self.estimate_tokens()) - 2048
+            limit = max(1024, min(cap, room))
+            self.ui.info(f"continuing automatically ({continuations}/{CONTINUE_MAX})")
+            if self.settings.backend in ("llama.cpp", "vllm"):
+                messages = [*self.messages, msg]
+                continue_final = True
+            else:
+                messages = [*self.messages, msg, {"role": "user", "content": CONTINUE_NOTE}]
+                continue_final = False
+            cont = self._stream_once(messages, tools, limit, continue_final=continue_final)
+            if cont is None:
+                self.ui.turn_end()
+                self.ui.warn("interrupted")
+                return None
+            if cont.usage:
+                self.last_usage = cont.usage
+                completion += cont.usage.get("completion_tokens", 0)
+            turn = _merge_turn(turn, cont)
+        self.ui.turn_end()
+        # Kept exactly as produced, <think> block included, so the server's prefix cache still matches.
+        content = (turn.raw or turn.text) if self.settings.send_reasoning_back else turn.text
+        msg: dict[str, Any] = {"role": "assistant", "content": content or None}
+        if turn.tool_calls:
+            msg["tool_calls"] = [tc.to_message_part() for tc in turn.tool_calls]
+        inline = thinking.strip_think(turn.raw) != turn.raw  # the reasoning is already in the content
+        if turn.tool_calls and turn.reasoning and self.settings.send_reasoning_back and not inline:
+            msg["reasoning_content"] = turn.reasoning
+        # Reasoning the message does not carry is kept beside it in the session file, for the web page.
+        carried = msg.get("reasoning_content") or (content and thinking.strip_think(content) != content)
+        self._record(msg, reasoning=None if carried else turn.reasoning)
+        return turn
+
+    def _stream_once(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, max_tokens: int, *, continue_final: bool = False) -> Turn | None:
+        """One streamed request. None when the user interrupted the stream.
+
+        The stream is cut short near 90% of max_tokens (estimated from what was
+        streamed), and the partial turn comes back with finish_reason "length",
+        so the response is continued before the server cuts it at the cap."""
+        turn: Turn | None = None
+        chars = 0
+        budget = int(0.9 * max_tokens * CHARS_PER_TOKEN) if max_tokens else 0
+
+        def stop() -> bool:
+            return self.interrupt.is_set() or (budget and chars >= budget)
+
+        self.ui.phase("continuing" if continue_final else "waiting for the model")
+        for kind, payload in self.client.stream(messages, tools, max_tokens=max_tokens, stop=stop, continue_final=continue_final):
             if kind == "text":
+                chars += len(payload)
                 self.ui.text(payload)
             elif kind == "reasoning":
+                chars += len(payload)
                 self.ui.reasoning(payload)
             elif kind == "tool":
                 self.ui.tool_progress(payload)
@@ -286,27 +389,32 @@ class Agent:
                                  int(payload.get("cache") or 0), int(payload.get("time_ms") or 0))
             elif kind == "done":
                 turn = payload
-        self.ui.turn_end()
         if self.interrupt.is_set():
-            self.ui.warn("interrupted")
             return None
-        assert turn is not None
-        if turn.usage:
-            self.last_usage = turn.usage
-        # Kept exactly as produced, <think> block included, so the server's prefix cache still matches.
-        content = (turn.raw or turn.text) if self.settings.send_reasoning_back else turn.text
-        msg: dict[str, Any] = {"role": "assistant", "content": content or None}
-        if turn.tool_calls:
-            msg["tool_calls"] = [tc.to_message_part() for tc in turn.tool_calls]
-            inline = thinking.strip_think(turn.raw) != turn.raw  # the reasoning is already in the content
-            if turn.reasoning and self.settings.send_reasoning_back and not inline:
-                msg["reasoning_content"] = turn.reasoning
-        # Reasoning the message does not carry is kept beside it in the session file, for the web page.
-        carried = msg.get("reasoning_content") or (content and thinking.strip_think(content) != content)
-        self._record(msg, reasoning=None if carried else turn.reasoning)
-        if turn.finish_reason == "length":
-            self.ui.warn("response was cut off at max_tokens")
+        if turn is None:
+            return None
+        used = (turn.usage or {}).get("completion_tokens", 0)
+        if budget and chars >= budget and not turn.finish_reason and not turn.repeated:
+            turn.finish_reason = "length"  # cut for the continuation, as if at the cap
+            est = int(chars / CHARS_PER_TOKEN)
+            # no usage chunk came: count the partial response so the next room is right
+            turn.usage = {"prompt_tokens": max(self.tokens_used(), self.estimate_tokens()), "completion_tokens": est}
+            self.ui.info(f"response reached 90% of max_tokens (about {fmt_tokens(est)} of {fmt_tokens(max_tokens)} tokens)")
+        elif turn.finish_reason == "length" and used:
+            self.ui.info(f"response hit max_tokens ({fmt_tokens(used)} of {fmt_tokens(max_tokens)} tokens)")
+        elif max_tokens and used >= 0.9 * max_tokens and turn.finish_reason != "length":
+            self.ui.info(f"response reached {100 * used / max_tokens:.0f}% of max_tokens "
+                         f"({fmt_tokens(used)} of {fmt_tokens(max_tokens)} tokens)")
         return turn
+
+    def _partial_message(self, turn: Turn) -> dict[str, Any]:
+        """The assistant message so far, for continuing it where it stopped."""
+        inline = thinking.strip_think(turn.raw) != turn.raw  # the reasoning is inside the content
+        content = turn.raw or turn.text
+        msg: dict[str, Any] = {"role": "assistant", "content": content or None}
+        if turn.reasoning and not inline:
+            msg["reasoning_content"] = turn.reasoning
+        return msg
 
     def _execute_tool(self, tc: ToolCall) -> None:
         tool = self.registry.get(tc.name)
@@ -414,7 +522,9 @@ class Agent:
 
     def compact(self, hard: bool = False) -> None:
         self.fit_tools()
-        self.ui.info("compacting context...")
+        used = self.tokens_used()
+        pct = 100 * used / self.context_window if self.context_window else 0
+        self.ui.info(f"compacting context at {pct:.0f}% of the window ({fmt_tokens(used)}/{fmt_tokens(self.context_window)} tokens)")
         self.ui.phase("compacting the conversation")
         # a longer window earns a longer summary: 800 words at 128k, 6400 at 1M
         out_tokens = max(2048, min(16384, self.context_window // 64))

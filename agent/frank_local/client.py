@@ -102,9 +102,14 @@ class StreamAccumulator:
     text: str = ""
     reasoning: str = ""
     raw: str = ""
+    continuing: str = ""  # content of the message being continued, when it is
     _split: thinking.ThinkSplitter = field(default_factory=thinking.ThinkSplitter)
     _calls: dict[int, dict[str, str]] = field(default_factory=dict)
     _n: int = 0
+
+    def __post_init__(self) -> None:
+        if self.continuing:
+            self._split = thinking.ThinkSplitter.continuing(self.continuing)
 
     def feed(self, delta: Any) -> list[tuple[str, str]]:
         events: list[tuple[str, str]] = []
@@ -327,7 +332,7 @@ class Client:
                 raise
         raise RuntimeError("unreachable")
 
-    def stream(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, max_tokens: int | None = None, stop: Any = None) -> Iterator[tuple[str, Any]]:
+    def stream(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, max_tokens: int | None = None, stop: Any = None, continue_final: bool = False) -> Iterator[tuple[str, Any]]:
         """Yield ('reasoning', str) | ('text', str) | ('tool', name) | ('progress', dict) | ('done', Turn).
 
         'progress' is llama.cpp reading the prompt: total, cache, processed
@@ -335,6 +340,9 @@ class Client:
 
         stop, when given, is called between chunks; if it returns true the
         stream is cut off there and the partial turn is yielded as usual.
+
+        continue_final, when true, continues the final assistant message where
+        it stopped instead of starting a new turn (llama.cpp / vLLM).
         """
         kw = self._kwargs(messages, tools, max_tokens)
         kw["stream"] = True
@@ -343,7 +351,12 @@ class Client:
             # Progress chunks while the prompt fills keep bytes coming, so a long
             # cold prompt does not look like a dead server to request_timeout.
             kw["extra_body"]["return_progress"] = True
-        acc = StreamAccumulator()
+        if continue_final:
+            kw["extra_body"]["continue_final_message"] = True
+            kw["extra_body"]["add_generation_prompt"] = False
+        continuing = ((messages[-1].get("content") or "")
+                      if continue_final and messages and messages[-1].get("role") == "assistant" else "")
+        acc = StreamAccumulator(continuing=continuing)
         turn = Turn()
         repeated = False
         watch = ""  # the recent tail of what the model streams, watched for a loop

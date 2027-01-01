@@ -100,3 +100,21 @@ finished; a leftover `.incomplete` file from an interrupted pull was removed.
   attribution line and `UNCENSORED=abliterated`.
 - The abliterated build is still serving on :8080; the neutrino-2 profile
   is still available for rollback.
+
+## Resume notes (2027-01-01)
+
+- Responses cut at max_tokens continue automatically (v0.7.1). `Agent._step`
+  loops up to `CONTINUE_MAX = 4` continuations, merging text, reasoning and
+  usage. Complete tool calls at a cut run without continuing; incomplete ones
+  are dropped and regenerated. llama.cpp/vLLM continue via
+  `continue_final_message: true` + `add_generation_prompt: false`; other
+  backends append `CONTINUE_NOTE` as a user message.
+- `_stream_once` proactively cuts at 90% of the cap (chars / 3.5) and records
+  synthetic usage so the next request's room accounts for the partial
+  response. `ThinkSplitter.continuing` keeps a continuation resuming mid-
+  `think` as reasoning. Live-checked against :8080 llama.cpp: streaming
+  deltas carry only the continuation; llama.cpp rejects
+  `continue_final_message` when the assistant message has tool_calls.
+- 134 tests pass. Known gaps: chars/token is fixed at 3.5 (prose ~4, code
+  ~2.5); tool-call argument deltas are not budgeted; `CONTINUE_MAX` truncates
+  silently; the repeat watch resets across the continuation seam.

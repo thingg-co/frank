@@ -5,7 +5,7 @@ import pytest
 
 from frank_local.client import ContextOverflow, ToolCall, Turn
 from frank_local.config import Settings
-from frank_local.loop import COMPACT_NOTE, REPEAT_NOTE, Agent, TurnInterrupted
+from frank_local.loop import COMPACT_NOTE, CONTINUE_MAX, CONTINUE_NOTE, REPEAT_NOTE, Agent, TurnInterrupted
 from frank_local.session import Session
 
 
@@ -18,12 +18,18 @@ class FakeClient:
         self.model = "fake"
         self.base_url = "http://fake/v1"
         self.requests = []
+        self.continue_flags = []
+        self.max_tokens_sent = []
         self.completions = []
 
-    def stream(self, messages, tools=None, max_tokens=None, stop=None):
+    def stream(self, messages, tools=None, max_tokens=None, stop=None, continue_final=False):
         self.requests.append([dict(m) for m in messages])
+        self.continue_flags.append(continue_final)
         turn = self.turns.pop(0)
-        turn.usage = dict(self.usage)
+        if self.usage:
+            turn.usage = dict(self.usage)
+        if turn.reasoning:
+            yield ("reasoning", turn.reasoning)
         if turn.text:
             yield ("text", turn.text)
         yield ("done", turn)
@@ -307,12 +313,12 @@ class SwitchingClient(FakeClient):
         self.follow_calls = 0
         self.overflown = False
 
-    def stream(self, messages, tools=None, max_tokens=None, stop=None):
+    def stream(self, messages, tools=None, max_tokens=None, stop=None, continue_final=False):
         self.tool_sets.append(tools)
         if not self.overflown:
             self.overflown = True
             raise ContextOverflow("400 This model's maximum context length is 40000 tokens")
-        return super().stream(messages, tools, max_tokens, stop)
+        return super().stream(messages, tools, max_tokens, stop, continue_final=continue_final)
 
     def follow(self):
         self.follow_calls += 1
@@ -339,3 +345,119 @@ def test_an_overflow_after_a_switch_picks_up_the_window_and_trims(tmp_path, ui, 
     assert "trimmed 1 of 6 tool schemas" in text
     assert agent.messages[1]["content"].startswith(COMPACT_NOTE)
     assert [m["role"] for m in agent.messages] == ["system", "user", "assistant", "user", "assistant"]
+
+
+def test_a_cut_response_is_continued_automatically(tmp_path, ui):
+    client = FakeClient([Turn(text="first half ", finish_reason="length"), Turn(text="second half")])
+    agent = make_agent(tmp_path, client, ui, backend="llama.cpp", max_tokens=5000)
+    out = agent.run_turn("go")
+    assert out == "first half second half"
+    assert len(client.requests) == 2 and client.continue_flags == [False, True]
+    # the continuation carries the partial assistant message as the last message
+    assert client.requests[1][-1] == {"role": "assistant", "content": "first half "}
+    # one assistant message in history, with the whole answer
+    assert agent.messages[2]["content"] == "first half second half"
+    assert "continuing automatically" in ui.console.file.getvalue()
+
+
+def test_continuations_are_bounded(tmp_path, ui):
+    # distinct turns: _merge_turn folds into the turn it continues, so a shared
+    # instance would keep doubling itself
+    client = FakeClient([Turn(text="a", finish_reason="length") for _ in range(CONTINUE_MAX + 1)])
+    agent = make_agent(tmp_path, client, ui, backend="llama.cpp", max_tokens=5000)
+    out = agent.run_turn("go")
+    assert out == "a" * (CONTINUE_MAX + 1)
+    assert len(client.requests) == CONTINUE_MAX + 1
+    assert "response was cut off at max_tokens" in ui.console.file.getvalue()
+
+
+def test_a_partial_tool_call_is_dropped_and_continued(tmp_path, ui):
+    client = FakeClient([
+        Turn(tool_calls=[ToolCall(id="c1", name="bash", arguments='{"command": "ls"')], finish_reason="length"),
+        Turn(tool_calls=[ToolCall(id="c2", name="bash", arguments='{"command": "ls"}')], finish_reason="tool_calls"),
+        Turn(text="done"),
+    ])
+    agent = make_agent(tmp_path, client, ui, backend="llama.cpp", max_tokens=5000)
+    assert agent.run_turn("go") == "done"
+    assert len(client.requests) == 3 and client.continue_flags == [False, True, False]
+    # the partial call was dropped from the continued message
+    assert client.requests[1][-1] == {"role": "assistant", "content": None}
+    assert client.requests[2][-1]["role"] == "tool" and client.requests[2][-1]["tool_call_id"] == "c2"
+
+
+def test_a_complete_tool_call_at_a_cut_runs_without_continuing(tmp_path, ui):
+    client = FakeClient([
+        Turn(tool_calls=[ToolCall(id="c1", name="bash", arguments='{"command": "ls"}')], finish_reason="length"),
+        Turn(text="done"),
+    ])
+    agent = make_agent(tmp_path, client, ui, backend="llama.cpp", max_tokens=5000)
+    assert agent.run_turn("go") == "done"
+    assert len(client.requests) == 2 and client.continue_flags == [False, False]
+    assert client.requests[1][-1]["role"] == "tool"
+
+
+def test_a_non_prefill_backend_appends_the_cue(tmp_path, ui):
+    client = FakeClient([Turn(text="first ", finish_reason="length"), Turn(text="second")])
+    agent = make_agent(tmp_path, client, ui, backend="openai", max_tokens=5000)
+    assert agent.run_turn("go") == "first second"
+    assert client.continue_flags == [False, False]
+    assert client.requests[1][-1] == {"role": "user", "content": CONTINUE_NOTE}
+
+
+def test_a_ninety_percent_response_is_noted(tmp_path, ui):
+    client = FakeClient([Turn(text="a")], usage={"prompt_tokens": 1000, "completion_tokens": 4500})
+    agent = make_agent(tmp_path, client, ui, backend="llama.cpp", max_tokens=5000)
+    agent.run_turn("go")
+    assert "response reached 90% of max_tokens (4.5k of 5.0k tokens)" in ui.console.file.getvalue()
+
+
+class ChunkedClient(FakeClient):
+    """Streams a turn in 100-character chunks and honours the stop callback."""
+
+    def stream(self, messages, tools=None, max_tokens=None, stop=None, continue_final=False):
+        self.requests.append([dict(m) for m in messages])
+        self.continue_flags.append(continue_final)
+        self.max_tokens_sent.append(max_tokens)
+        turn = self.turns.pop(0)
+        if self.usage:
+            turn.usage = dict(self.usage)
+        streamed = ""
+        for i in range(0, len(turn.text), 100):
+            if stop is not None and stop():
+                break
+            streamed += turn.text[i:i + 100]
+            yield ("text", turn.text[i:i + 100])
+        # the done turn carries only what was streamed before the stop, like the
+        # real client's accumulator
+        yield ("done", Turn(text=streamed, reasoning=turn.reasoning, usage=turn.usage,
+                            finish_reason=turn.finish_reason, repeated=turn.repeated))
+
+
+def test_the_stream_is_switched_to_a_continuation_at_ninety_percent(tmp_path, ui):
+    client = ChunkedClient([Turn(text="x" * 8000),
+                           Turn(text="y" * 10, usage={"prompt_tokens": 1000, "completion_tokens": 10})])
+    agent = make_agent(tmp_path, client, ui, backend="llama.cpp", max_tokens=2000)
+    out = agent.run_turn("go")
+    # 0.9 * 2000 * 3.5 = 6300 chars: the stream stopped after 6300 chars, then continued
+    assert out == "x" * 6300 + "y" * 10
+    assert len(client.requests) == 2 and client.continue_flags == [False, True]
+    assert client.max_tokens_sent == [2000, 2000]
+    assert client.requests[1][-1] == {"role": "assistant", "content": "x" * 6300}
+    text = ui.console.file.getvalue()
+    assert "response reached 90% of max_tokens" in text
+    assert "continuing automatically (1/4)" in text
+    # the continuation's own usage is what the turn ends with
+    assert agent.last_usage["completion_tokens"] == 10
+
+
+def test_the_partial_response_counts_toward_the_continuation_room(tmp_path, ui):
+    # a proactive cut sends no usage chunk; the estimated usage still counts
+    # against the window, so the continuation request is clamped to the room left
+    client = ChunkedClient([Turn(text="x" * 16_000), Turn(text="y" * 10)])
+    agent = make_agent(tmp_path, client, ui, backend="llama.cpp", max_tokens=5000, context_window=14_000)
+    out = agent.run_turn("go")
+    p = int((sum(len(json.dumps(m, ensure_ascii=False)) for m in client.requests[0]) + agent._tool_chars) / 3.5)
+    est = int((len(out) - len("y" * 10)) / 3.5)
+    assert client.max_tokens_sent[0] == 5000
+    assert client.max_tokens_sent[1] == max(1024, min(5000, 14_000 - p - est - 2048))
+    assert client.max_tokens_sent[1] < 5000  # the partial response took room from the continuation

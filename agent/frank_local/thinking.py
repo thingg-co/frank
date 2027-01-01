@@ -75,6 +75,30 @@ class ThinkSplitter:
         self.state = "start"  # start | think | text
         self.buf = ""
 
+    @classmethod
+    def continuing(cls, content: str) -> ThinkSplitter:
+        """A splitter positioned to continue a response whose content is content.
+
+        A prompted response cut off inside its  thinking block has no opening tag
+        in the continuation, so a fresh splitter would read the rest as text."""
+        split = cls()
+        lead = content.lstrip()
+        if not lead:
+            return split
+        if lead.startswith(OPEN):
+            rest = lead[len(OPEN):]
+            if CLOSE in rest:
+                split.state = "text"
+            else:
+                split.state = "think"
+                keep = _partial_suffix(rest, CLOSE)
+                split.buf = rest[len(rest) - keep:] if keep else ""
+        elif OPEN.startswith(lead):
+            split.state, split.buf = "start", lead
+        else:
+            split.state = "text"
+        return split
+
     def feed(self, s: str) -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
         self.buf += s
